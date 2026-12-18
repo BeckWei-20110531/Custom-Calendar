@@ -409,6 +409,11 @@ h1 {
 .find-panel .panel-heading h2, .slots-panel .panel-heading h2 { font-size: 16px; }
 .field-label { display: block; margin-bottom: 8px; color: #53665d; font-size: 10px; font-weight: 700; }
 .search-control { display: flex; gap: 7px; }
+.search-authorizations { display: flex; flex-wrap: wrap; gap: 6px; }
+.search-authorizations .button { min-width: 0; }
+.search-authorizations + .field-hint { margin-bottom: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+#contactSearchStatus { overflow-wrap: anywhere; }
+#contactSearchStatus.search-info { color: #587064; }
 .search-control input, .meeting-controls select, .custom-duration-field input {
   width: 100%;
   min-width: 0;
@@ -430,6 +435,7 @@ h1 {
 .contact-detail strong { font-size: 10px; }
 .contact-detail small { margin-top: 3px; color: #8b9991; font-size: 9px; }
 .add-person-button { display: grid; width: 27px; height: 27px; flex: 0 0 auto; place-items: center; border: 1px solid #dce8df; border-radius: 8px; background: #f2f8f3; color: var(--green); cursor: pointer; font-size: 16px; }
+.add-person-button:disabled { opacity: .55; cursor: default; }
 .selected-people { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .selected-person { width: auto; padding: 6px 8px; color: #486258; font-size: 9px; }
 .selected-person button { padding: 0 0 0 3px; border: 0; background: none; color: #84938b; cursor: pointer; font-size: 14px; }

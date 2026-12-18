@@ -190,7 +190,7 @@
               <div>
                 <p class="eyebrow">一起安排時間</p>
                 <h1 id="availabilityTitle">找出你們都方便的時段。</h1>
-                <p class="page-description">以對方的 Gmail 確認已分享日曆；只使用時間區間，不顯示對方行程內容。</p>
+                <p class="page-description">搜尋姓名或信箱，加入同學後比較已分享日曆的忙碌時段。</p>
               </div>
             </div>
 
@@ -199,17 +199,24 @@
                 <div class="panel-heading">
                   <div>
                     <h2 id="findPanelTitle">搜尋同學</h2>
-                    <p>直接輸入對方 Gmail。對方不需要註冊客製曆，但必須分享 Google 日曆給你。</p>
+                    <p>優先搜尋學校組織目錄，也可選擇已加入的日曆、個人聯絡人或最近使用。</p>
                   </div>
                 </div>
+                <div class="search-authorizations">
+                  <button class="button button-secondary" type="button" id="searchConnectGoogleBtn" data-connect-google>連結 Google</button>
+                  <button class="button button-secondary" type="button" id="directoryAuthBtn" disabled>授權學校目錄</button>
+                  <button class="button button-secondary" type="button" id="contactsAuthBtn" disabled>授權個人聯絡人</button>
+                </div>
+                <p id="searchPermissionStatus" class="field-hint" role="status">請先連結學校 Google 帳號。</p>
                 <form id="contactSearchForm" class="search-form">
-                  <label class="field-label" for="contactSearchInput">對方的 Gmail</label>
+                  <label class="field-label" for="contactSearchInput">姓名或信箱</label>
                   <div class="search-control">
-                    <input id="contactSearchInput" type="search" inputmode="email" autocomplete="off" placeholder="例如：name@gmail.com">
+                    <input id="contactSearchInput" type="search" inputmode="search" autocomplete="off" maxlength="100" placeholder="輸入姓名、姓名前綴或信箱">
                     <button class="button button-primary" type="submit" id="contactSearchButton">搜尋</button>
                   </div>
-                  <p class="field-hint">Google 不提供以姓名查找任意私人 Gmail；請輸入完整 Gmail。對方可在 Google Calendar 將日曆分享給你。</p>
+                  <p class="field-hint">目錄權限由學校管理。加入同學後，仍須取得對方日曆的忙碌／有空權限。</p>
                 </form>
+                <p id="contactSearchStatus" class="form-feedback" role="status" aria-live="polite"></p>
                 <div id="contactResults" class="contact-results" aria-live="polite"></div>
                 <div class="selected-people" id="selectedPeople"></div>
                 <div class="meeting-controls">

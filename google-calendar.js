@@ -14,10 +14,21 @@
     "https://www.googleapis.com/auth/calendar.app.created",
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
   ].join(" ");
+  const DIRECTORY_SCOPE = "https://www.googleapis.com/auth/directory.readonly";
+  const CONTACTS_SCOPE = "https://www.googleapis.com/auth/contacts.readonly";
+  const CALENDAR_LIST_SCOPE = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
+  const CALENDAR_READ_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
+  const SEARCH_LIMIT = 12;
 
   let accessToken = "";
   let tokenExpiresAt = 0;
+  let grantedScopes = new Set();
   let identity = null;
+  let verifiedEmail = "";
+  let sessionRevision = 0;
+  const peopleTokens = new Map();
+  let calendarListCache = null;
+  let contactWarmup = null;
 
   function configuredClientId() {
     const config = window.SYNC_HUB_CONFIG || {};
@@ -41,7 +52,7 @@
     });
   }
 
-  async function requestToken(prompt) {
+  async function requestToken(prompt, scope = SCOPES, loginHint = "") {
     const clientId = configuredClientId();
     if (!clientId) {
       throw new Error("網站管理者尚未設定 Google OAuth Client ID。請在 Google Cloud Console 建立 Web 應用程式用戶端，並設定 config.js。");
@@ -51,18 +62,27 @@
     return new Promise(function (resolve, reject) {
       const client = window.google.accounts.oauth2.initTokenClient({
         client_id: clientId,
-        scope: SCOPES,
+        scope,
+        // Calendar and each People source have independent, least-privilege tokens.
+        include_granted_scopes: false,
+        login_hint: loginHint || undefined,
         callback: function (response) {
           if (response.error) {
-            reject(new Error(response.error_description || response.error));
+            const error = new Error(response.error_description || response.error);
+            error.code = response.error;
+            reject(error);
             return;
           }
-          accessToken = response.access_token || "";
-          tokenExpiresAt = Date.now() + Number(response.expires_in || 3600) * 1000;
-          resolve(accessToken);
+          if (!response.access_token) {
+            reject(new Error("Google 沒有回傳可用的授權。"));
+            return;
+          }
+          resolve(response);
         },
         error_callback: function (error) {
-          reject(new Error(error.message || "Google 授權未完成。"));
+          const failure = new Error(error.message || "Google 授權未完成。");
+          failure.code = error.type;
+          reject(failure);
         }
       });
 
@@ -70,28 +90,70 @@
     });
   }
 
+  function tokenScopes(response) {
+    return new Set(String(response.scope || "").split(/\s+/).filter(Boolean));
+  }
+
+  function hasCalendarSession() {
+    return Boolean(verifiedEmail && accessToken && Date.now() < tokenExpiresAt - 60000);
+  }
+
+  async function readIdentity(token) {
+    const response = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
+      headers: { Authorization: "Bearer " + token },
+      cache: "no-store"
+    });
+    if (!response.ok) throw new Error(await apiErrorMessage(response, "讀取 Google 帳戶失敗"));
+    const profile = await response.json();
+    if (!profile?.email) throw new Error("Google 未提供帳戶電子郵件。");
+    return profile;
+  }
+
+  function clearSearchSession() {
+    sessionRevision++;
+    peopleTokens.clear();
+    calendarListCache = null;
+    contactWarmup = null;
+  }
+
+  async function authorizeCalendar(prompt, expectedEmail = "") {
+    const revision = sessionRevision;
+    const response = await requestToken(prompt, SCOPES, expectedEmail);
+    const profile = await readIdentity(response.access_token);
+    if (revision !== sessionRevision) throw new Error("Google 帳戶連線已變更，請再試一次。");
+    const email = String(profile.email).toLowerCase();
+    if (expectedEmail && email !== expectedEmail.toLowerCase()) {
+      throw new Error("Google 帳戶與原連線不同。請先重新連結 Google 帳戶。");
+    }
+    if (verifiedEmail !== email) clearSearchSession();
+    accessToken = response.access_token;
+    tokenExpiresAt = Date.now() + Number(response.expires_in || 3600) * 1000;
+    grantedScopes = tokenScopes(response);
+    identity = profile;
+    verifiedEmail = email;
+    saveProfile(profile);
+    return profile;
+  }
+
   async function getToken() {
-    if (accessToken && Date.now() < tokenExpiresAt - 60000) return accessToken;
-    return requestToken("");
+    if (!hasCalendarSession()) await authorizeCalendar("", getProfile()?.email || "");
+    return accessToken;
   }
 
   async function connect() {
-    const token = await requestToken("consent");
-    const response = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
-      headers: { Authorization: "Bearer " + token }
-    });
-    if (!response.ok) throw new Error(await apiErrorMessage(response, "讀取 Google 帳戶失敗"));
-    identity = await response.json();
+    return authorizeCalendar("consent");
+  }
+
+  function saveProfile(profile) {
     try {
       localStorage.setItem(PROFILE_KEY, JSON.stringify({
-        email: identity.email || "",
-        name: identity.name || "",
+        email: profile.email || "",
+        name: profile.name || "",
         connectedAt: new Date().toISOString()
       }));
     } catch (error) {
       // Connection state can still be used for this page session.
     }
-    return identity;
   }
 
   function getProfile() {
@@ -109,11 +171,17 @@
   }
 
   function disconnect() {
-    if (accessToken && window.google && window.google.accounts && window.google.accounts.oauth2) {
-      window.google.accounts.oauth2.revoke(accessToken, function () {});
+    if (window.google?.accounts?.oauth2) {
+      const tokens = new Set([accessToken, ...Array.from(peopleTokens.values(), record => record.token)]);
+      for (const token of tokens) {
+        if (token) window.google.accounts.oauth2.revoke(token, function () {});
+      }
     }
     accessToken = "";
     tokenExpiresAt = 0;
+    grantedScopes = new Set();
+    verifiedEmail = "";
+    clearSearchSession();
     identity = null;
     try {
       localStorage.removeItem(PROFILE_KEY);
@@ -147,14 +215,200 @@
     return label + "（HTTP " + response.status + "）" + (message ? "：" + message : "");
   }
 
-  async function getUserProfile() {
-    if (getProfile() && getProfile().email) return getProfile();
-    const token = await getToken();
-    const response = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
-      headers: { Authorization: "Bearer " + token }
+  function optionalScope(source) {
+    if (source === "directory") return DIRECTORY_SCOPE;
+    if (source === "contacts") return CONTACTS_SCOPE;
+    throw new Error("不支援的 Google 搜尋來源。");
+  }
+
+  function searchToken(source) {
+    const current = hasCalendarSession();
+    if (source === "calendar") {
+      return current && (grantedScopes.has(CALENDAR_LIST_SCOPE) || grantedScopes.has(CALENDAR_READ_SCOPE)) ? accessToken : "";
+    }
+    const scope = optionalScope(source);
+    const record = peopleTokens.get(source);
+    if (record && record.email === verifiedEmail && Date.now() < record.expiresAt - 60000) return record.token;
+    return current && grantedScopes.has(scope) ? accessToken : "";
+  }
+
+  function searchAuthorizationState() {
+    return {
+      email: verifiedEmail,
+      connected: hasCalendarSession(),
+      directory: Boolean(searchToken("directory")),
+      contacts: Boolean(searchToken("contacts")),
+      calendar: Boolean(searchToken("calendar"))
+    };
+  }
+
+  function searchLabel(source) {
+    return { directory: "學校組織目錄", contacts: "個人聯絡人", calendar: "已加入的日曆" }[source];
+  }
+
+  function describeSearchAuthorizationError(error, source) {
+    const code = String(error?.code || "");
+    if (/admin_policy_enforced|org_internal|admin_policy/i.test(code + " " + error?.message)) {
+      return searchLabel(source) + "受到學校管理員的 OAuth 政策限制，請聯絡學校資訊管理員。";
+    }
+    if (code === "access_denied") return searchLabel(source) + "未獲授權。若 Google 顯示管理員限制，請聯絡學校資訊管理員。";
+    if (code === "popup_closed") return searchLabel(source) + "授權視窗已關閉。";
+    if (code === "popup_failed_to_open") return "無法開啟 Google 授權視窗，請確認瀏覽器允許彈出式視窗。";
+    return searchLabel(source) + "授權失敗：" + (error?.message || "請重新授權。");
+  }
+
+  async function authorizePeopleSearch(source) {
+    const scope = optionalScope(source);
+    const email = verifiedEmail;
+    if (!email) throw new Error("請先連結 Google 學校帳號。");
+    const revision = sessionRevision;
+    try {
+      // Optional permissions use their own token. A denied school scope cannot disable the existing Calendar session.
+      const response = await requestToken("", "openid email profile " + scope, email);
+      const scopes = tokenScopes(response);
+      if (!scopes.has(scope)) throw Object.assign(new Error("未同意所需的唯讀權限。"), { code: "access_denied" });
+      const profile = await readIdentity(response.access_token);
+      if (revision !== sessionRevision || String(profile.email).toLowerCase() !== email) {
+        throw new Error("請使用目前已連結的 Google 帳戶授權。");
+      }
+      peopleTokens.set(source, {
+        token: response.access_token, email, expiresAt: Date.now() + Number(response.expires_in || 3600) * 1000
+      });
+      if (source === "contacts") contactWarmup = null;
+    } catch (error) {
+      throw new Error(describeSearchAuthorizationError(error, source));
+    }
+  }
+
+  async function searchApi(url, source, signal) {
+    const token = searchToken(source);
+    const revision = sessionRevision;
+    if (!token) throw new Error(searchLabel(source) + "尚未授權或授權已過期。");
+    const timeout = AbortSignal.timeout(15000);
+    let response;
+    try {
+      response = await fetch(url, {
+        headers: { Authorization: "Bearer " + token },
+        cache: "no-store",
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new Error(searchLabel(source) + (timeout.aborted ? "查詢逾時，請稍後再試。" : "網路連線失敗，請稍後再試。"));
+    }
+    if (revision !== sessionRevision) throw new Error("Google 帳戶已變更，請重新搜尋。");
+    const body = await response.json().catch(() => null);
+    if (revision !== sessionRevision) throw new Error("Google 帳戶已變更，請重新搜尋。");
+    if (response.ok && body) return body;
+    const message = String(body?.error?.message || "");
+    const reasons = [body?.error?.status, ...(body?.error?.errors || []).map(item => item.reason),
+      ...(body?.error?.details || []).map(item => item.reason)].join(" ");
+    if (response.status === 401 || /ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(reasons) || /insufficient authentication scopes/i.test(message)) {
+      peopleTokens.delete(source);
+      if (source !== "calendar") grantedScopes.delete(optionalScope(source));
+      throw Object.assign(new Error(searchLabel(source) + "授權已失效或缺少所需權限，請重新授權。"), { blocked: true });
+    }
+    if (/SERVICE_DISABLED|accessNotConfigured/i.test(reasons) || /API has not been used|API is disabled/i.test(message)) {
+      throw Object.assign(new Error("網站管理者尚未啟用 " + (source === "calendar" ? "Google Calendar API" : "Google People API") + "。"), { blocked: true });
+    }
+    if (response.status === 403) {
+      const admin = /admin_policy_enforced|admin_policy|administrator|admin restricted|domain policy|directory restriction/i.test(reasons + " " + message);
+      throw Object.assign(new Error(searchLabel(source) + (admin
+        ? "受到學校管理員的存取政策限制（403），請聯絡學校資訊管理員。"
+        : "被 Google 拒絕存取（403），可能與學校管理政策或帳戶權限有關。") + (message ? " Google：" + message : "")), { blocked: true });
+    }
+    if (response.status === 429) throw new Error(searchLabel(source) + "查詢過於頻繁，請稍後再試。");
+    throw new Error(searchLabel(source) + "查詢失敗（HTTP " + response.status + "）" + (message ? "：" + message : "。"));
+  }
+
+  function personCandidates(people) {
+    return (Array.isArray(people) ? people : []).flatMap(function (person) {
+      const name = person.names?.find(item => item.displayName)?.displayName || "";
+      return (person.emailAddresses || []).filter(item => typeof item.value === "string")
+        .map(item => ({ name: name || item.value, email: item.value }));
+    }).slice(0, SEARCH_LIMIT);
+  }
+
+  async function searchDirectoryPeople(query, signal) {
+    const term = String(query || "").trim();
+    if (!term || term.length > 100) return { candidates: [], more: false };
+    const params = new URLSearchParams({
+      query: term,
+      sources: "DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE",
+      readMask: "names,emailAddresses",
+      fields: "people(names(displayName),emailAddresses(value)),nextPageToken",
+      pageSize: String(SEARCH_LIMIT)
     });
-    if (!response.ok) throw new Error(await apiErrorMessage(response, "讀取 Google 帳戶失敗"));
-    identity = await response.json();
+    // An explicit search always returns a single small page. There is no directory listing or pagination.
+    const result = await searchApi("https://people.googleapis.com/v1/people:searchDirectoryPeople?" + params, "directory", signal);
+    return { candidates: personCandidates(result.people), more: Boolean(result.nextPageToken) };
+  }
+
+  async function searchPersonalContacts(query, signal) {
+    const term = String(query || "").trim();
+    if (!term || term.length > 100) return [];
+    const url = "https://people.googleapis.com/v1/people:searchContacts?";
+    const params = new URLSearchParams({
+      readMask: "names,emailAddresses",
+      fields: "results(person(names(displayName),emailAddresses(value)))",
+      pageSize: String(SEARCH_LIMIT)
+    });
+    const token = searchToken("contacts");
+    if (!token) throw new Error("個人聯絡人尚未授權。");
+    // Google's private contacts search requests a cache refresh once for each token.
+    if (!contactWarmup || contactWarmup.token !== token) {
+      const warmParams = new URLSearchParams(params);
+      warmParams.set("query", "");
+      warmParams.set("pageSize", "1");
+      const warmup = { token };
+      warmup.promise = searchApi(url + warmParams, "contacts").catch(error => {
+        if (contactWarmup === warmup) contactWarmup = null;
+        throw error;
+      });
+      contactWarmup = warmup;
+    }
+    await contactWarmup.promise;
+    if (signal?.aborted) return [];
+    if (searchToken("contacts") !== token) throw new Error("個人聯絡人授權已變更，請重新搜尋。");
+    params.set("query", term);
+    const result = await searchApi(url + params, "contacts", signal);
+    return personCandidates((result.results || []).map(item => item.person).filter(Boolean));
+  }
+
+  async function listSubscribedCalendars() {
+    const token = searchToken("calendar");
+    if (!token) throw new Error("請先連結 Google 帳戶以讀取已加入的日曆。");
+    if (calendarListCache?.token === token && Date.now() - calendarListCache.createdAt < 60000) return calendarListCache.promise;
+    const promise = (async function () {
+      const calendars = [];
+      let pageToken = "";
+      do {
+        if (searchToken("calendar") !== token) throw new Error("Google 帳戶已變更，請重新搜尋。");
+        const params = new URLSearchParams({
+          minAccessRole: "freeBusyReader", showHidden: "true", maxResults: "250",
+          fields: "nextPageToken,items(id,summary,summaryOverride,primary,accessRole)"
+        });
+        if (pageToken) params.set("pageToken", pageToken);
+        const result = await searchApi("https://www.googleapis.com/calendar/v3/users/me/calendarList?" + params, "calendar");
+        for (const item of result.items || []) {
+          if (item.primary || item.accessRole === "owner" || !item.id) continue;
+          calendars.push({ name: item.summaryOverride || item.summary || item.id, email: item.id });
+        }
+        pageToken = result.nextPageToken || "";
+      } while (pageToken);
+      return calendars;
+    })();
+    const entry = { token, createdAt: Date.now(), promise };
+    calendarListCache = entry;
+    try { return await promise; }
+    catch (error) {
+      if (calendarListCache === entry) calendarListCache = null;
+      throw error;
+    }
+  }
+
+  async function getUserProfile() {
+    await getToken();
     return identity;
   }
 
@@ -494,7 +748,12 @@
     ensureCourseCalendar,
     syncCourses,
     queryFreeBusy,
-    lookupCalendar
+    lookupCalendar,
+    searchAuthorizationState,
+    authorizePeopleSearch,
+    searchDirectoryPeople,
+    searchPersonalContacts,
+    listSubscribedCalendars
   };
 
   // Keep an unconditional final integrity gate at the public sync boundary.

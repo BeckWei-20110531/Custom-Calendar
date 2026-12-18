@@ -9,6 +9,9 @@
   const BACKUP_VERSION = 1;
   const DAY_NAMES = ["一", "二", "三", "四", "五", "六", "日"];
   const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const RECENT_CONTACTS_KEY = "sync-hub-recent-classmates-v1";
+  const SEARCH_DELAY = 350;
+  const MAX_SEARCH_RESULTS = 24;
   const HOUR_START = 8;
   const HOUR_END = 20;
   const HOUR_HEIGHT = 64;
@@ -56,6 +59,11 @@
     contactSearchForm: document.getElementById("contactSearchForm"),
     contactSearchInput: document.getElementById("contactSearchInput"),
     contactSearchButton: document.getElementById("contactSearchButton"),
+    directoryAuthBtn: document.getElementById("directoryAuthBtn"),
+    contactsAuthBtn: document.getElementById("contactsAuthBtn"),
+    searchConnectGoogleBtn: document.getElementById("searchConnectGoogleBtn"),
+    searchPermissionStatus: document.getElementById("searchPermissionStatus"),
+    contactSearchStatus: document.getElementById("contactSearchStatus"),
     contactResults: document.getElementById("contactResults"),
     selectedPeople: document.getElementById("selectedPeople"),
     meetingDuration: document.getElementById("meetingDuration"),
@@ -86,6 +94,13 @@
   let weekOffset = 0;
   let selectedContacts = [];
   let searchedContacts = [];
+  let searchTimer = 0;
+  let searchRevision = 0;
+  let searchController = null;
+  let composingName = false;
+  let authorizingSearch = false;
+  const searchIssues = {};
+  let recentContactsMemory = { owner: "", candidates: [] };
   let availabilityRevision = 0;
   const initialSlotResults = elements.slotResults.innerHTML;
   let googleBusyByDate = {};
@@ -490,6 +505,7 @@
     elements.refreshBusyBtn.disabled = working;
     if (working) elements.findSlotsBtn.textContent = "查詢中…";
     else elements.findSlotsBtn.textContent = "搜尋未來 30 天";
+    renderSearchPermissions();
   }
 
   async function connectGoogle() {
@@ -502,7 +518,12 @@
         googleBusyByDate = {};
         googleBusyFetchedAt = "";
         resetAvailabilityResults();
+        clearContactContext();
       }
+      delete searchIssues.directory;
+      delete searchIssues.contacts;
+      delete searchIssues.calendar;
+      scheduleContactSearch(true);
       let busyCount = null;
       let busyError = null;
       try {
@@ -723,12 +744,15 @@
       return;
     }
     elements.contactResults.innerHTML = searchedContacts.map(function (contact, index) {
-      const email = contact.emails[0];
+      const email = contact.email;
       const name = contact.name || email;
+      const added = selectedContacts.some(item => item.email === email);
       return '<div class="contact-result">' +
         '<span class="contact-avatar">' + escapeHTML(name.slice(0, 1).toUpperCase()) + '</span>' +
-        '<span class="contact-detail"><strong>' + escapeHTML(name) + '</strong><small>' + escapeHTML(email) + '</small></span>' +
-        '<button class="add-person-button" type="button" data-add-contact="' + index + '" aria-label="加入 ' + escapeHTML(name) + '">+</button>' +
+        '<span class="contact-detail"><strong>' + escapeHTML(name) + '</strong><small title="' + escapeHTML(email) + '">' + escapeHTML(email) + '</small>' +
+        '<small>' + escapeHTML(contact.sources.join(" · ")) + '</small></span>' +
+        '<button class="add-person-button" type="button" data-add-contact="' + index + '"' + (added ? ' disabled aria-label="已加入 ' : ' aria-label="加入 ') +
+        escapeHTML(name) + '">' + (added ? "✓" : "+") + '</button>' +
         '</div>';
     }).join("");
   }
@@ -747,8 +771,15 @@
       showToast("這位同學已加入。");
       return;
     }
-    selectedContacts.push({ name: name || cleanedEmail, email: cleanedEmail });
+    if (selectedContacts.length >= 49) {
+      showToast("Google 共用空檔每次最多查詢 49 位同學。", true);
+      return;
+    }
+    const contact = { name: name || cleanedEmail, email: cleanedEmail };
+    selectedContacts.push(contact);
+    rememberContact(contact);
     renderSelectedContacts();
+    renderSearchContacts();
     resetAvailabilityResults();
   }
 
@@ -759,38 +790,194 @@
     }).join("");
   }
 
-  async function searchContacts(event) {
-    event.preventDefault();
-    const query = elements.contactSearchInput.value.trim();
-    elements.contactResults.innerHTML = "";
+  function normalizedSearchText(value) {
+    return String(value || "").normalize("NFKC").trim().toLocaleLowerCase("zh-TW");
+  }
+
+  function matchesContact(contact, query) {
+    const term = normalizedSearchText(query);
+    return !term || normalizedSearchText(contact.name).includes(term) || normalizedSearchText(contact.email).includes(term);
+  }
+
+  function getRecentContacts() {
+    const owner = window.SyncHubGoogle.searchAuthorizationState().email;
+    if (!owner) return [];
+    let recent = recentContactsMemory;
+    try {
+      recent = JSON.parse(sessionStorage.getItem(RECENT_CONTACTS_KEY) || "null") || recent;
+    } catch (error) { /* Session storage may be unavailable. */ }
+    return recent.owner === owner && Array.isArray(recent.candidates)
+      ? recent.candidates.filter(item => item && EMAIL_PATTERN.test(String(item.email || ""))).slice(0, 10) : [];
+  }
+
+  function rememberContact(contact) {
+    const owner = window.SyncHubGoogle.searchAuthorizationState().email;
+    if (!owner) return;
+    const candidates = [contact, ...getRecentContacts().filter(item => item.email !== contact.email)].slice(0, 10);
+    recentContactsMemory = { owner, candidates };
+    try { sessionStorage.setItem(RECENT_CONTACTS_KEY, JSON.stringify(recentContactsMemory)); }
+    catch (error) { /* Keep only the in-memory selection. */ }
+  }
+
+  function setContactSearchStatus(message, failed = false) {
+    elements.contactSearchStatus.textContent = message;
+    elements.contactSearchStatus.classList.toggle("search-info", !failed);
+  }
+
+  function renderSearchPermissions() {
+    const state = window.SyncHubGoogle.searchAuthorizationState();
+    elements.searchConnectGoogleBtn.hidden = state.connected && state.calendar && !searchIssues.calendar;
+    elements.searchConnectGoogleBtn.textContent = window.SyncHubGoogle.getProfile() ? "重新連結 Google" : "連結 Google";
+    elements.searchConnectGoogleBtn.disabled = authorizingSearch || working;
+    const directoryReady = state.directory && !searchIssues.directory?.blocked;
+    const contactsReady = state.contacts && !searchIssues.contacts?.blocked;
+    elements.directoryAuthBtn.disabled = !state.email || working || authorizingSearch || directoryReady;
+    elements.contactsAuthBtn.disabled = !state.email || working || authorizingSearch || contactsReady;
+    elements.directoryAuthBtn.textContent = directoryReady ? "學校目錄已授權" : (searchIssues.directory ? "重新授權學校目錄" : "授權學校目錄");
+    elements.contactsAuthBtn.textContent = contactsReady ? "個人聯絡人已授權" : (searchIssues.contacts ? "重新授權個人聯絡人" : "授權個人聯絡人");
+    const notices = Object.values(searchIssues).map(issue => issue.message);
+    elements.searchPermissionStatus.textContent = notices.join(" ") || (!state.email
+      ? "請先連結學校 Google 帳號，接著授權學校目錄。"
+      : directoryReady ? "學校目錄唯讀授權已取得。可直接輸入姓名搜尋。" : "按「授權學校目錄」開啟組織姓名搜尋。");
+    if (state.connected && !state.calendar && !searchIssues.calendar) {
+      elements.searchPermissionStatus.textContent += " 已加入的日曆缺少讀取權限，可重新連結 Google。";
+    }
+  }
+
+  function cancelContactSearch() {
+    window.clearTimeout(searchTimer);
+    searchController?.abort();
+    const revision = ++searchRevision;
     searchedContacts = [];
-    elements.availabilityFeedback.textContent = "";
+    renderSearchContacts();
+    return revision;
+  }
+
+  function clearContactContext() {
+    cancelContactSearch();
+    selectedContacts = [];
+    renderSelectedContacts();
+    elements.contactSearchInput.value = "";
+    recentContactsMemory = { owner: "", candidates: [] };
+    try { sessionStorage.removeItem(RECENT_CONTACTS_KEY); } catch (error) { /* No session storage. */ }
+    for (const key of Object.keys(searchIssues)) delete searchIssues[key];
+    setContactSearchStatus("");
+    resetAvailabilityResults();
+  }
+
+  function mergeSearchCandidates(groups) {
+    const result = new Map();
+    const ownEmail = window.SyncHubGoogle.getProfile()?.email?.toLowerCase();
+    for (const group of groups) {
+      for (const item of group.candidates || []) {
+        const email = String(item.email || "").trim().toLowerCase();
+        if (!EMAIL_PATTERN.test(email) || email === ownEmail) continue;
+        const name = String(item.name || email).trim() || email;
+        const current = result.get(email);
+        if (current) {
+          if (!current.sources.includes(group.label)) current.sources.push(group.label);
+          if (current.name === email && name !== email) current.name = name;
+        } else {
+          result.set(email, { name, email, sources: [group.label] });
+        }
+      }
+    }
+    searchedContacts = Array.from(result.values()).slice(0, MAX_SEARCH_RESULTS);
+    renderSearchContacts();
+  }
+
+  function scheduleContactSearch(immediate = false) {
+    const revision = cancelContactSearch();
+    const query = elements.contactSearchInput.value.normalize("NFKC").trim();
     if (!query) {
-      elements.availabilityFeedback.textContent = "請輸入姓名或 Google 帳號。";
+      mergeSearchCandidates([{ label: "最近使用", candidates: getRecentContacts() }]);
+      setContactSearchStatus(searchedContacts.length ? "最近選過的同學" : "");
       return;
     }
+    if (query.length > 100) {
+      setContactSearchStatus("搜尋文字最多 100 字。", true);
+      return;
+    }
+    setContactSearchStatus("搜尋中…");
+    if (immediate) return runContactSearch(query, revision);
+    searchTimer = window.setTimeout(() => runContactSearch(query, revision), SEARCH_DELAY);
+  }
 
-    setWorking(true);
-    try {
-      if (!EMAIL_PATTERN.test(query)) {
-        elements.contactResults.innerHTML = '<p class="field-hint">Google 不提供以姓名搜尋任意 Gmail 或私人日曆。請輸入對方完整 Gmail，並請對方將日曆分享給你。</p>';
+  async function runContactSearch(query, revision) {
+    if (revision !== searchRevision) return;
+    const google = window.SyncHubGoogle;
+    const state = google.searchAuthorizationState();
+    const controller = new AbortController();
+    searchController = controller;
+    const tasks = [];
+    if (state.directory && !searchIssues.directory?.blocked) {
+      tasks.push({ key: "directory", label: "學校目錄", promise: google.searchDirectoryPeople(query, controller.signal) });
+    }
+    if (state.contacts && !searchIssues.contacts?.blocked) {
+      tasks.push({ key: "contacts", label: "個人聯絡人", promise: google.searchPersonalContacts(query, controller.signal) });
+    }
+    if (state.calendar && !searchIssues.calendar?.blocked) {
+      tasks.push({ key: "calendar", label: "已加入日曆", promise: google.listSubscribedCalendars() });
+    }
+    const direct = EMAIL_PATTERN.test(query) ? [{
+      label: "完整信箱・查詢時驗證日曆權限", candidates: [{ name: query, email: query }]
+    }] : [];
+    const recent = { label: "最近使用", candidates: getRecentContacts().filter(item => matchesContact(item, query)) };
+    mergeSearchCandidates([...direct, recent]);
+
+    const results = await Promise.allSettled(tasks.map(task => task.promise));
+    if (revision !== searchRevision || controller.signal.aborted) return;
+    const groups = {};
+    let more = false;
+    let failed = false;
+    results.forEach(function (result, index) {
+      const task = tasks[index];
+      if (result.status === "rejected") {
+        failed = true;
+        searchIssues[task.key] = { message: result.reason?.message || "搜尋失敗。", blocked: Boolean(result.reason?.blocked) };
         return;
       }
-      const calendar = await window.SyncHubGoogle.lookupCalendar(query);
-      if (calendar.status === "accessible") {
-        searchedContacts = [{ name: calendar.summary || query, emails: [query] }];
-        renderSearchContacts();
-      } else if (calendar.status === "not-found-or-private") {
-        elements.contactResults.innerHTML = '<p class="field-hint">Google 為保護隱私，不會區分「帳號不存在、日曆不存在」與「未分享的私人日曆」。請確認 Gmail 拼寫，或請對方分享日曆給你。</p>';
-      } else if (calendar.status === "reauthorize") {
-        elements.availabilityFeedback.textContent = "Google 授權已過期，請重新授權後再試。";
-      } else {
-        elements.availabilityFeedback.textContent = calendar.message || "無法確認此 Google 日曆。";
-      }
+      delete searchIssues[task.key];
+      let candidates = task.key === "directory" ? result.value.candidates : result.value;
+      if (task.key === "directory") more = result.value.more;
+      if (task.key === "calendar") candidates = candidates.filter(item => matchesContact(item, query)).slice(0, 12);
+      groups[task.key] = { label: task.label, candidates };
+    });
+    // Directory matches lead; direct email remains reachable even when fallbacks contain many items.
+    mergeSearchCandidates([groups.directory, ...direct, groups.calendar, groups.contacts, recent].filter(Boolean));
+    renderSearchPermissions();
+    let message = searchedContacts.length ? "找到 " + searchedContacts.length + " 位候選，點「＋」加入。" : "沒有找到符合的人，可輸入完整信箱或縮小搜尋範圍。";
+    if (more) message += " 目錄候選較多，請輸入更多文字查找。";
+    if (!state.directory || searchIssues.directory?.blocked) message += " 學校目錄尚無法搜尋，仍可使用其他來源。";
+    if (failed) message += " 部分搜尋來源無法讀取，原因顯示在上方。";
+    setContactSearchStatus(message, failed);
+  }
+
+  async function requestSearchAuthorization(source) {
+    if (authorizingSearch || working) return;
+    const owner = window.SyncHubGoogle.searchAuthorizationState().email;
+    authorizingSearch = true;
+    cancelContactSearch();
+    delete searchIssues[source];
+    renderSearchPermissions();
+    setContactSearchStatus("等待 Google 授權…");
+    try {
+      await window.SyncHubGoogle.authorizePeopleSearch(source);
+      setContactSearchStatus("授權完成，可以搜尋。");
     } catch (error) {
-      elements.availabilityFeedback.textContent = error.message || "無法確認 Google 日曆。";
+      if (window.SyncHubGoogle.searchAuthorizationState().email === owner) {
+        searchIssues[source] = { message: error.message || "Google 授權未完成。", blocked: true };
+      }
     } finally {
-      setWorking(false);
+      authorizingSearch = false;
+      renderSearchPermissions();
+      if (window.SyncHubGoogle.searchAuthorizationState().email !== owner) return;
+      if (searchIssues[source]) {
+        setContactSearchStatus(searchIssues[source].message, true);
+        if (elements.contactSearchInput.value.trim()) scheduleContactSearch(true);
+      } else {
+        scheduleContactSearch(true);
+      }
     }
   }
 
@@ -1176,7 +1363,8 @@
       window.SyncHubGoogle.disconnect();
       googleBusyByDate = {};
       googleBusyFetchedAt = "";
-      resetAvailabilityResults();
+      clearContactContext();
+      renderSearchPermissions();
       renderCalendar();
       renderConnectionState();
       showToast("已中斷 Google 連線。");
@@ -1209,18 +1397,35 @@
     document.getElementById("dismissNotice").addEventListener("click", function () {
       elements.sourceNotice.hidden = true;
     });
-    elements.contactSearchForm.addEventListener("submit", searchContacts);
+    elements.directoryAuthBtn.addEventListener("click", () => requestSearchAuthorization("directory"));
+    elements.contactsAuthBtn.addEventListener("click", () => requestSearchAuthorization("contacts"));
+    elements.contactSearchForm.addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (!composingName) scheduleContactSearch(true);
+    });
+    elements.contactSearchInput.addEventListener("compositionstart", function () {
+      composingName = true;
+      cancelContactSearch();
+    });
+    elements.contactSearchInput.addEventListener("compositionend", function () {
+      composingName = false;
+      scheduleContactSearch();
+    });
+    elements.contactSearchInput.addEventListener("input", function (event) {
+      if (!composingName && !event.isComposing) scheduleContactSearch();
+    });
     elements.contactResults.addEventListener("click", function (event) {
       const button = event.target.closest("[data-add-contact]");
       if (!button) return;
       const contact = searchedContacts[Number(button.dataset.addContact)];
-      if (contact) addSelectedContact(contact.name, contact.emails[0]);
+      if (contact) addSelectedContact(contact.name, contact.email);
     });
     elements.selectedPeople.addEventListener("click", function (event) {
       const button = event.target.closest("[data-remove-contact]");
       if (!button) return;
       selectedContacts.splice(Number(button.dataset.removeContact), 1);
       renderSelectedContacts();
+      renderSearchContacts();
       resetAvailabilityResults();
     });
     function updateDurationField() {
@@ -1263,6 +1468,7 @@
   }
 
   bindEvents();
+  renderSearchPermissions();
   window.addEventListener("study-planner:import", receiveOneCampusExtensionImport);
   receiveOneCampusExtensionPayload();
   window.addEventListener("hashchange", receiveOneCampusExtensionPayload);

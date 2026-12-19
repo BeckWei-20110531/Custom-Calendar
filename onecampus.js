@@ -67,8 +67,8 @@
     const teacher = String(pickFirst(item, ["teacher", "instructor"])).trim();
     const sourceId = String(pickFirst(item, ["sourceId", "id", "courseId", "key"])).trim();
 
-    if (!title) throw new Error("第 " + (index + 1) + " 筆課程缺少名稱。");
-    if (!start || !end || start >= end) throw new Error("「" + title + "」的起訖時間無效。");
+    if (!title) throw new Error("第 " + (index + 1) + " 筆課程缺少名稱（name/title）。");
+    if (!start || !end || start >= end) throw new Error("第 " + (index + 1) + " 筆「" + title + "」的起訖時間 start/end 無效。");
     if (date) {
       if (!validDate(date)) throw new Error("「" + title + "」的日期格式無效，請使用 YYYY-MM-DD。");
     } else if (!weekday) {
@@ -216,7 +216,8 @@
     const courses = rows.map(normalizeCourse);
     const keys = new Set();
     for (const course of courses) {
-      if (keys.has(course.key)) throw new Error("課表中有重複課程識別碼，請先檢查匯入資料。");
+      if (keys.has(course.key)) throw new Error("課表中有重複課程識別碼：" + course.title + "（" +
+        (course.date || "星期 " + course.weekday) + " " + course.start + "，sourceId " + (course.sourceId || "未提供") + "）。");
       keys.add(course.key);
     }
 

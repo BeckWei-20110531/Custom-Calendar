@@ -111,6 +111,17 @@
   let pendingRestore = null;
   let restoreRevision = 0;
   let noticeDismissed = false;
+  const IMPORT_PROTOCOL = 2;
+  let lastImportFailure = null;
+
+  function refreshStoredSchedule() {
+    const latest = loadStoredState();
+    stored = latest;
+    snapshot = snapshotForDisplay(latest.snapshot);
+    history = Array.isArray(latest.history) ? latest.history.slice(0, 8) : [];
+    importReceipts = Array.isArray(latest.importReceipts) ? latest.importReceipts.slice(0, 30) : [];
+    lastSyncAt = latest.lastSyncAt || "";
+  }
 
   function loadStoredState() {
     try {
@@ -403,13 +414,22 @@
     elements.oneCampusStatus.textContent = imported
       ? (snapshot.courses.length + " 筆課程 · " + coverageLabel)
       : "尚未由小工具同步";
-    elements.oneCampusIndicator.classList.toggle("connected", imported && hasCompleteCoverage);
+    elements.oneCampusIndicator.classList.toggle("connected", imported);
     elements.settingsCampusState.textContent = imported ? "已匯入" : "尚未匯入";
-    elements.settingsCampusState.classList.toggle("ready", imported && hasCompleteCoverage);
+    elements.settingsCampusState.classList.toggle("ready", imported);
     elements.campusSetupNote.textContent = imported
       ? "來源：" + snapshot.source + " · " + snapshot.courses.length + " 筆課程" +
         (snapshot.capturedAt ? " · " + new Date(snapshot.capturedAt).toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false }) : "")
       : "目前等待 OneCampus 小工具傳送課表。";
+    const diagnostic = document.getElementById("importDiagnostic");
+    if (diagnostic) {
+      const receipt = lastImportFailure || importReceipts[0];
+      diagnostic.textContent = receipt
+        ? "最近匯入 " + receipt.importId + " · 收到 " + receipt.received + " 筆 · 保存 " + receipt.saved +
+          " 筆 · " + (receipt.error ? "拒絕：" + receipt.error : "學期覆蓋：" + (receipt.weeksRead ?? "未提供") + " 週") +
+          " · Google 本次匯入未執行同步" + (hasCompleteCoverage ? "，可手動同步" : "（完整性待驗證）")
+        : "匯入診斷：尚未收到課表資料。";
+    }
 
     const ready = connected && imported && hasCompleteCoverage && (!hasWeeklyCourses || hasTermRange);
     elements.syncStatePill.textContent = ready ? "可同步" : (imported ? "需檢查" : "待設定");
@@ -494,7 +514,7 @@
   function renderHistory() {
     const entries = history.concat(importReceipts.filter(receipt => receipt && typeof receipt === "object").map(receipt => ({
       label: "OneCampus → 客製曆",
-      result: "收到 " + receipt.received + " · 保存 " + receipt.saved + (receipt.failed ? " · 未保存 " + receipt.failed : ""),
+      result: "收到 " + receipt.received + " · 保存 " + receipt.saved + (receipt.failed ? " · 未保存 " + receipt.failed : "") + (receipt.error ? " · " + receipt.error : ""),
       failed: Boolean(receipt.failed),
       at: receipt.savedAt
     }))).filter(entry => entry && Number.isFinite(Date.parse(entry.at)))
@@ -1361,19 +1381,25 @@
   function receiveOneCampusExtensionImport(event) {
     const detail = event && event.detail;
     if (!detail || detail.source !== "planner-sync-extension" || !detail.payload || detail.payload.kind !== "courses") return;
+    const courses = Array.isArray(detail.payload.items) ? detail.payload.items : [];
+    const importId = String(detail.payload.importId || "").trim();
+    const receivedAt = new Date().toISOString();
+    let phase = "驗證";
+    lastImportFailure = null;
+    refreshStoredSchedule();
     try {
-      const courses = Array.isArray(detail.payload.items) ? detail.payload.items : [];
-      const importId = String(detail.payload.importId || "").trim();
       if (!importId) throw new Error("匯入資料缺少識別碼，已拒絕保存。");
-      const existingReceipt = importReceipts.find(function (receipt) { return receipt.importId === importId; });
+      const existingReceipt = importReceipts.find(function (receipt) { return receipt.importId === importId && !receipt.error; });
       if (existingReceipt) {
+        renderAll();
         detail.result = Object.assign({ duplicate: true }, existingReceipt);
         return;
       }
       if (!courses.length) throw new Error("匯入資料沒有課程，已保留原有課表。");
       const missingDates = courses.filter(function (course) { return !window.OneCampusData.validDate(course?.date); });
       if (missingDates.length) {
-        throw new Error("收到的課程缺少實際上課日期。請更新 OneCampus 小工具，再按「讀取整學期課表」。");
+        const index = courses.findIndex(course => !window.OneCampusData.validDate(course?.date));
+        throw new Error("第 " + (index + 1) + " 筆課程的日期 date 無效，須為 YYYY-MM-DD。");
       }
       const previousSnapshot = snapshot;
       const previousReceipts = importReceipts.slice();
@@ -1418,23 +1444,35 @@
       snapshot = mergeIncompleteSnapshot(snapshot, normalized);
       const receipt = {
         importId,
+        protocol: IMPORT_PROTOCOL,
+        receivedAt,
         received: courses.length,
         saved: normalized.courses.length,
         failed: Math.max(0, courses.length - normalized.courses.length),
         added,
         updated,
         skipped: Number(detail.payload.skipped || 0),
+        weeksRead: normalized.completeness.weeksRead.length,
+        googleSync: "not-run",
         savedAt: new Date().toISOString()
       };
+      phase = "保存";
+      importReceipts = importReceipts.filter(item => item.importId !== importId);
       importReceipts.unshift(receipt);
       importReceipts = importReceipts.slice(0, 30);
       const persistence = persistState();
       if (!persistence.ok) {
         snapshot = previousSnapshot;
         importReceipts = previousReceipts;
-        detail.result = { error: "網站未能保存課表：" + persistence.error };
+        detail.result = { error: "網站未能保存課表：" + persistence.error, phase, importId, received: courses.length, saved: 0 };
+        lastImportFailure = detail.result;
+        renderConnectionState();
+        showToast(detail.result.error, true);
         return;
       }
+      // A persisted receipt is authoritative even if rendering later encounters an error.
+      detail.result = receipt;
+      phase = "畫面更新";
       noticeDismissed = false;
       const firstVisibleCourse = normalized.courses.map(function (course) { return course.date; })
         .sort().find(function (day) { return weekdayNumber(day) <= 5; });
@@ -1446,10 +1484,20 @@
         weekOffset += Math.round(distance / (7 * 86400000));
       }
       renderAll();
-      detail.result = receipt;
       showToast("已由 OneCampus 同步助手更新 " + normalized.courses.length + " 筆課程。");
     } catch (error) {
-      detail.result = { error: error.message || "OneCampus 課表無法匯入。" };
+      if (phase === "畫面更新" && detail.result) {
+        detail.result.displayWarning = "資料已保存，但畫面更新失敗，請重新整理。";
+        return;
+      }
+      const message = error.message || "OneCampus 課表無法匯入。";
+      const failure = { importId: importId || "rejected-" + receivedAt, received: courses.length, saved: 0, failed: courses.length, error: message, phase, savedAt: receivedAt, googleSync: "not-run" };
+      importReceipts = [failure, ...importReceipts.filter(item => item.importId !== importId)].slice(0, 30);
+      persistState();
+      detail.result = failure;
+      renderConnectionState();
+      renderHistory();
+      showToast(message, true);
     }
   }
 
@@ -1601,6 +1649,15 @@
   bindEvents();
   renderSearchPermissions();
   window.addEventListener("study-planner:import", receiveOneCampusExtensionImport);
+  window.addEventListener("study-planner:probe", function (event) {
+    if (event.detail) event.detail.protocol = IMPORT_PROTOCOL;
+  });
+  window.addEventListener("storage", function (event) {
+    if (event.key === STORAGE_KEY || event.key === null) {
+      refreshStoredSchedule();
+      renderAll();
+    }
+  });
   receiveOneCampusExtensionPayload();
   window.addEventListener("hashchange", receiveOneCampusExtensionPayload);
   renderAll();

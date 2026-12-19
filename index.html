@@ -284,7 +284,7 @@
                 </div>
                 <p class="eyebrow">課表來源</p>
                 <h2 id="campusSettingsTitle">OneCampus</h2>
-                <p>在電腦版 Chrome 安裝小工具，登入 OneCampus 後讀取學期課表，確認預覽再匯入。</p>
+                <p>在電腦版 Chrome 安裝小工具，登入 OneCampus 後讀取學期課表，確認預覽再匯入。小工具會自動開啟客製曆。</p>
                 <div class="settings-actions">
                   <a class="button button-primary" href="./downloads/onecampus-extension.zip" download>下載 ZIP</a>
                   <button class="button button-secondary" type="button" id="settingsExtensionHelpBtn">安裝步驟</button>
@@ -293,6 +293,7 @@
                 <p class="setup-note" id="extensionVersion">ZIP 版本資訊讀取中…</p>
                 <p class="field-hint">網站無法可靠偵測已安裝版本，請在 Chrome 擴充功能管理頁確認。</p>
                 <div class="setup-note" id="campusSetupNote">目前等待 OneCampus 小工具傳送課表。</div>
+                <p class="setup-note" id="importDiagnostic" role="status">匯入診斷：尚未收到課表資料。</p>
               </section>
 
               <section class="panel settings-card" aria-labelledby="googleSettingsTitle">
@@ -358,9 +359,9 @@
               <li><strong>啟用開發人員模式。</strong>開啟管理頁右上角的開關。</li>
               <li><strong>載入未封裝項目。</strong>按管理頁上方的同名按鈕。</li>
               <li><strong>選擇資料夾。</strong>選取解壓縮後直接包含 <code>manifest.json</code> 的那一層資料夾。</li>
-              <li><strong>匯入課表。</strong>登入 OneCampus 並開啟 TSCHOOLKit 課表頁。在小工具的網站連線設定確認客製曆完整網址，儲存並按「連結」，再按「讀取整學期課表」，確認預覽後按「匯入客製曆」。</li>
+              <li><strong>匯入課表。</strong>登入 OneCampus 並開啟 TSCHOOLKit 課表頁。在小工具按「讀取整學期課表」，確認預覽後按「匯入客製曆」。首次匯入時請允許 Chrome 存取客製曆。小工具會自動找到或開啟正式網站；匯入後可重新開啟小工具查看保存結果，也可在客製曆的「連線設定」頁查看匯入診斷。</li>
             </ol>
-            <p class="field-hint">更新方式：下載新版 ZIP 並解壓縮至原本的資料夾，在擴充功能管理頁按重新載入；確認顯示的新版本號。</p>
+            <p class="field-hint">更新方式：下載新版 ZIP 並解壓縮至原本的資料夾，在擴充功能管理頁按重新載入；確認顯示的新版本號。新版會自動使用客製曆正式網站。</p>
             <div class="dialog-actions"><button class="button button-secondary" type="button" id="helpOpenCampusBtn">開啟 OneCampus</button><button class="button button-primary" id="finishExtensionHelp" type="button">完成</button></div>
           </dialog>
 
@@ -370,7 +371,7 @@
             <p class="dialog-intro">客製曆讓你整理學校課表、查看 Google 忙碌時段，並找出和同學都方便的時間。依你的需求選擇功能即可。</p>
             <div class="guide-options">
               <section><h3>找同學的共同空檔</h3><p>連結學校 Google 帳戶，再授權學校目錄，即可輸入姓名搜尋。也可以直接輸入完整信箱；對方需要分享忙碌／有空權限。</p><button class="button button-primary" type="button" id="firstVisitAvailability">前往共同空檔</button></section>
-              <section><h3>匯入我的 OneCampus 課表</h3><p>使用電腦版 Chrome 安裝小工具，登入 OneCampus 後讀取課表並確認匯入。若日後要同步到 Google，再連結 Google 帳戶。</p><button class="button button-secondary" type="button" id="firstVisitConnections">查看安裝與連線</button></section>
+              <section><h3>匯入我的 OneCampus 課表</h3><p>使用電腦版 Chrome 安裝小工具，登入 OneCampus 後讀取課表並確認匯入，小工具會自動開啟客製曆。若日後要同步到 Google，再連結 Google 帳戶。</p><button class="button button-secondary" type="button" id="firstVisitConnections">查看安裝步驟</button></section>
             </div>
             <div class="dialog-actions"><button class="button button-secondary" id="firstVisitDone" type="button">稍後再說</button></div>
           </dialog>

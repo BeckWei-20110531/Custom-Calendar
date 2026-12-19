@@ -154,47 +154,8 @@
     return day === 0 ? 7 : day;
   }
 
-  function detectExceptionOverlaps(courses, exceptions, termStart, termEnd) {
-    const dates = new Set();
-    for (const course of courses) {
-      if (course.date) dates.add(course.date);
-    }
-    for (const exception of exceptions) dates.add(exception.date);
-
-    const overlaps = [];
-    for (const date of dates) {
-      const dayNumber = weekdayNumberForDate(date);
-      const overriddenSourceIds = new Set(exceptions
-        .filter(function (exception) { return exception.date === date; })
-        .map(function (exception) { return exception.sourceId; }));
-      const dayCourses = courses.filter(function (course) {
-        if (course.date) return course.date === date;
-        if (course.weekday !== dayNumber || overriddenSourceIds.has(course.sourceId)) return false;
-        return (!termStart || date >= termStart) && (!termEnd || date <= termEnd);
-      });
-      for (const exception of exceptions) {
-        if (exception.date === date && exception.replacement) dayCourses.push(exception.replacement);
-      }
-      dayCourses.sort(function (left, right) { return left.start.localeCompare(right.start); });
-      for (let index = 0; index < dayCourses.length; index += 1) {
-        for (let nextIndex = index + 1; nextIndex < dayCourses.length; nextIndex += 1) {
-          if (dayCourses[nextIndex].start >= dayCourses[index].end) break;
-          overlaps.push(date + "：" + dayCourses[index].title + "、" + dayCourses[nextIndex].title);
-        }
-      }
-    }
-    return overlaps;
-  }
-
-  function detectOverlaps(courses) {
-    const groups = new Map();
-    for (const course of courses) {
-      const dayKey = course.date || ("weekday-" + course.weekday);
-      if (!groups.has(dayKey)) groups.set(dayKey, []);
-      groups.get(dayKey).push(course);
-    }
-
-    const overlaps = [];
+  function conflictPairs(groups) {
+    const conflicts = [];
     for (const [dayKey, rows] of groups) {
       const sorted = rows.slice().sort((left, right) => left.start.localeCompare(right.start));
       for (let index = 0; index < sorted.length; index += 1) {
@@ -202,29 +163,124 @@
         for (let nextIndex = index + 1; nextIndex < sorted.length; nextIndex += 1) {
           const next = sorted[nextIndex];
           if (next.start >= current.end) break;
-          overlaps.push(dayKey + "：" + current.title + "、" + next.title);
+          // Include the actual normalized fields so an edited course needs a new review.
+          const signature = course => JSON.stringify([course.key, course.title, course.start, course.end, course.location, course.teacher]);
+          const id = JSON.stringify([dayKey, ...[signature(current), signature(next)].sort()]);
+          const slots = [current, next].map(course => course.sourceId?.startsWith("tschool:") ? course.sourceId.split(":").at(-1) : "");
+          const reason = slots.every(Boolean)
+            ? (slots[0] === slots[1] ? "兩筆來源課程同為節次 " + slots[0] + "。" :
+              "來源節次 " + slots[0] + " 與 " + slots[1] + " 的時段重疊，請核對節次時間。") +
+              " 目前資料沒有明確替代或取消關係。"
+            : "兩筆課程的上課時間重疊；目前資料沒有明確替代或取消關係。";
+          conflicts.push({
+            id,
+            occurrence: dayKey,
+            courses: [current, next],
+            reason
+          });
         }
       }
     }
-    return overlaps;
+    return conflicts;
+  }
+
+  function groupByOccurrence(courses) {
+    const groups = new Map();
+    for (const course of courses) {
+      const dayKey = course.date || ("weekday-" + course.weekday);
+      if (!groups.has(dayKey)) groups.set(dayKey, []);
+      groups.get(dayKey).push(course);
+    }
+    return groups;
+  }
+
+  function detectOverlaps(courses) {
+    return conflictPairs(groupByOccurrence(courses)).map(conflict =>
+      conflict.occurrence + "：" + conflict.courses.map(course => course.title).join("、"));
+  }
+
+  function getOverlapReview(snapshot) {
+    const courses = Array.isArray(snapshot?.courses) ? snapshot.courses : [];
+    const exceptions = Array.isArray(snapshot?.exceptions) ? snapshot.exceptions : [];
+    const weekly = snapshot?.hideUndatedOneCampus ? [] : courses.filter(course => !course.date);
+    const groups = groupByOccurrence(courses.filter(course => course.date));
+    const start = Date.parse(snapshot?.termStart + "T00:00:00Z");
+    const end = Date.parse(snapshot?.termEnd + "T00:00:00Z");
+    const bounded = Number.isFinite(start) && Number.isFinite(end) && end >= start && end - start <= 371 * 86400000;
+    if (weekly.length && bounded) {
+      // Assess actual occurrences rather than treating a replaced weekly lesson as a conflict.
+      for (let day = start; day <= end; day += 86400000) {
+        const date = new Date(day).toISOString().slice(0, 10);
+        if (!groups.has(date)) groups.set(date, []);
+      }
+    } else if (weekly.length) {
+      for (const [day, rows] of groupByOccurrence(weekly)) groups.set(day, rows);
+    }
+    const changesByDate = new Map();
+    for (const exception of exceptions) {
+      if (!changesByDate.has(exception.date)) changesByDate.set(exception.date, []);
+      changesByDate.get(exception.date).push(exception);
+      if (!groups.has(exception.date)) groups.set(exception.date, []);
+    }
+    for (const [day, rows] of groups) {
+      if (!validDate(day)) continue;
+      const changes = changesByDate.get(day) || [];
+      const overridden = new Set(changes.map(change => change.sourceId));
+      if ((!snapshot.termStart || day >= snapshot.termStart) && (!snapshot.termEnd || day <= snapshot.termEnd)) {
+        rows.push(...weekly.filter(course => course.weekday === weekdayNumberForDate(day) && !overridden.has(course.sourceId)));
+      }
+      rows.push(...changes.map(change => change.replacement).filter(Boolean));
+    }
+    const approvals = new Set(Array.isArray(snapshot?.confirmedOverlaps) ? snapshot.confirmedOverlaps : []);
+    return conflictPairs(groups).map(conflict => ({ ...conflict, confirmed: approvals.has(conflict.id) }));
+  }
+
+  function reviewOverlaps(snapshot, confirmedIds = []) {
+    const conflicts = getOverlapReview(snapshot);
+    const selected = new Set(confirmedIds);
+    snapshot.confirmedOverlaps = conflicts.filter(conflict => conflict.confirmed || selected.has(conflict.id)).map(conflict => conflict.id);
+    const pending = conflicts.some(conflict => !snapshot.confirmedOverlaps.includes(conflict.id));
+    const evidence = snapshot.completeSnapshot === true ? snapshot.completeness : snapshot.coverageEvidence;
+    if (verifiedCoverage(evidence, snapshot.termStart, snapshot.termEnd) &&
+        (!evidence.termStart || evidence.termStart === snapshot.termStart) &&
+        (!evidence.termEnd || evidence.termEnd === snapshot.termEnd)) {
+      // Keep independently verified week evidence separate while overlap confirmation is pending.
+      if (pending) {
+        snapshot.coverageEvidence = evidence;
+        snapshot.completeness = { ...evidence, status: "partial-term", integrity: false, coverageVerified: false };
+        snapshot.completeSnapshot = false;
+      } else if (snapshot.completeSnapshot === true || conflicts.some(conflict => selected.has(conflict.id))) {
+        snapshot.completeness = evidence;
+        snapshot.completeSnapshot = true;
+        delete snapshot.coverageEvidence;
+      }
+    } else {
+      snapshot.completeSnapshot = false;
+      delete snapshot.coverageEvidence;
+      if (snapshot.completeness?.status === "term-complete") {
+        snapshot.completeness = { ...snapshot.completeness, status: "partial-term", integrity: false, coverageVerified: false };
+      }
+    }
+    return snapshot;
   }
 
   function normalizeSnapshot(payload) {
     const rows = findCourseRows(payload);
     if (!rows.length) throw new Error("檔案中沒有可匯入的課程。");
 
-    const courses = rows.map(normalizeCourse);
-    const keys = new Set();
-    for (const course of courses) {
-      if (keys.has(course.key)) throw new Error("課表中有重複課程識別碼：" + course.title + "（" +
+    const keys = new Map();
+    let duplicatesRemoved = 0;
+    for (const course of rows.map(normalizeCourse)) {
+      const previous = keys.get(course.key);
+      if (previous && JSON.stringify(previous) === JSON.stringify(course)) {
+        duplicatesRemoved += 1;
+        continue;
+      }
+      if (previous) throw new Error("課表中有相同識別碼但內容不同的課程：" + course.title + "（" +
         (course.date || "星期 " + course.weekday) + " " + course.start + "，sourceId " + (course.sourceId || "未提供") + "）。");
-      keys.add(course.key);
+      keys.set(course.key, course);
     }
-
-    const overlaps = detectOverlaps(courses);
-    if (overlaps.length) {
-      throw new Error("偵測到重疊課程，請先確認資料：" + overlaps.slice(0, 3).join("；"));
-    }
+    const courses = Array.from(keys.values());
 
     const metadata = payload.metadata || payload.data || {};
     const termStart = String(payload.termStart || metadata.termStart || "").trim();
@@ -248,13 +304,8 @@
       if (exceptionKeys.has(key)) throw new Error("同一課程同一天出現多筆異動，請先整理課表。");
       exceptionKeys.add(key);
     }
-    const exceptionOverlaps = detectExceptionOverlaps(courses, exceptions, termStart, termEnd);
-    if (exceptionOverlaps.length) {
-      throw new Error("單日異動與其他課程重疊，請先確認資料：" + exceptionOverlaps.slice(0, 3).join("；"));
-    }
-
     const completeness = normalizeCompleteness(payload.completeness, termStart, termEnd);
-    return {
+    return reviewOverlaps({
       source: String(payload.source || metadata.source || "OneCampus"),
       completeness,
       completeSnapshot: completeness.status === "term-complete",
@@ -262,8 +313,9 @@
       termStart,
       termEnd,
       courses,
-      exceptions
-    };
+      exceptions,
+      duplicatesRemoved
+    });
   }
 
   function normalizeCompleteness(value, termStart, termEnd) {
@@ -309,12 +361,15 @@
     return Boolean(snapshot && snapshot.completeSnapshot === true &&
       (!coverage?.termStart || coverage.termStart === snapshot.termStart) &&
       (!coverage?.termEnd || coverage.termEnd === snapshot.termEnd) &&
-      verifiedCoverage(coverage, snapshot.termStart, snapshot.termEnd));
+      verifiedCoverage(coverage, snapshot.termStart, snapshot.termEnd) &&
+      getOverlapReview(snapshot).every(conflict => conflict.confirmed));
   }
 
   window.OneCampusData = {
     normalizeSnapshot,
     detectOverlaps,
+    getOverlapReview,
+    reviewOverlaps,
     validDate,
     hasVerifiedTermCoverage
   };

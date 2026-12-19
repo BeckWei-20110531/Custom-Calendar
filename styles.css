@@ -641,6 +641,14 @@ h1 {
 .course-event strong { font-size: 11px; line-height: 1.2; overflow-wrap: anywhere; }
 .course-event small { font-size: 10px; opacity: 1; line-height: 1.2; }
 .course-event .event-time { margin-top: 1px; }
+.course-event.conflict-event { border-left-color: #b86a30; outline: 1px solid #c18b52; outline-offset: -1px; }
+.overlap-review { margin: 0 0 16px; padding: 14px 16px; }
+.overlap-review summary { cursor: pointer; color: #794d27; font-size: 14px; font-weight: 700; }
+.overlap-review p { color: #53655d; font-size: 13px; line-height: 1.6; margin: 8px 0 12px; }
+.overlap-entries { display: grid; gap: 8px; margin: 0 0 12px; padding: 0; list-style: none; max-height: 320px; overflow: auto; }
+.overlap-entries li { display: grid; gap: 5px; padding: 10px; border: 1px solid var(--line-strong); border-radius: 9px; overflow-wrap: anywhere; }
+.overlap-entries li span, .overlap-entries li small { font-size: 12px; color: #53655d; }
+.overlap-entries li .button { justify-self: start; }
 .now-line { position: absolute; left: 0; right: 0; border-top: 2px solid var(--green); z-index: 4; pointer-events: none; }
 .help-dialog { max-height: calc(100dvh - 32px); overflow: auto; }
 .dialog-actions { flex-wrap: wrap; }

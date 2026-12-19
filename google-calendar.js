@@ -29,6 +29,7 @@
   const peopleTokens = new Map();
   let calendarListCache = null;
   let contactWarmup = null;
+  let identityScriptPromise = null;
 
   function configuredClientId() {
     const config = window.SYNC_HUB_CONFIG || {};
@@ -40,16 +41,27 @@
       return Promise.resolve();
     }
 
-    return new Promise(function (resolve, reject) {
+    if (identityScriptPromise) return identityScriptPromise;
+    identityScriptPromise = new Promise(function (resolve, reject) {
       const script = document.createElement("script");
       script.src = "https://accounts.google.com/gsi/client";
       script.async = true;
-      script.onload = resolve;
+      const timeout = setTimeout(function () {
+        script.remove();
+        reject(new Error("Google 登入服務載入逾時，請檢查網路後重試。"));
+      }, 15000);
+      script.onload = function () { clearTimeout(timeout); resolve(); };
       script.onerror = function () {
+        clearTimeout(timeout);
+        script.remove();
         reject(new Error("無法載入 Google 登入服務。請檢查網路連線後重試。"));
       };
       document.head.appendChild(script);
+    }).catch(function (error) {
+      identityScriptPromise = null;
+      throw error;
     });
+    return identityScriptPromise;
   }
 
   async function requestToken(prompt, scope = SCOPES, loginHint = "") {
@@ -101,7 +113,8 @@
   async function readIdentity(token) {
     const response = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
       headers: { Authorization: "Bearer " + token },
-      cache: "no-store"
+      cache: "no-store",
+      signal: AbortSignal.timeout(15000)
     });
     if (!response.ok) throw new Error(await apiErrorMessage(response, "讀取 Google 帳戶失敗"));
     const profile = await response.json();
@@ -167,7 +180,7 @@
   }
 
   function isConnected() {
-    return Boolean(getProfile() && getProfile().email);
+    return hasCalendarSession();
   }
 
   function disconnect() {
@@ -192,13 +205,25 @@
 
   async function api(url, options, label) {
     const token = await getToken();
+    const owner = verifiedEmail;
     const headers = Object.assign({}, options && options.headers, {
       Authorization: "Bearer " + token
     });
     if (options && options.body && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
     }
-    const response = await fetch(url, Object.assign({}, options || {}, { headers }));
+    let response;
+    try {
+      response = await fetch(url, Object.assign({}, options || {}, { headers, signal: AbortSignal.timeout(20000) }));
+    } catch (error) {
+      throw new Error("Google 連線中斷或逾時，請檢查網路後重試。");
+    }
+    if (owner !== verifiedEmail) throw new Error("Google 帳戶已變更，請重新查詢。");
+    if (response.status === 401) {
+      accessToken = "";
+      tokenExpiresAt = 0;
+      throw new Error("Google 授權已過期或撤銷（HTTP 401），請重新連結後重試。");
+    }
     if (!response.ok) throw new Error(await apiErrorMessage(response, label || "Google API 要求失敗"));
     if (response.status === 204) return null;
     return response.json();
@@ -433,6 +458,9 @@
     });
 
     if (savedCalendar) {
+      if (savedCalendar.id.toLowerCase() === ownerEmail.toLowerCase() || savedCalendar.id.toLowerCase() === "primary") {
+        throw new Error("本機專屬日曆設定指向主要日曆，已停止同步。");
+      }
       try {
         const existing = await api(
           "https://www.googleapis.com/calendar/v3/calendars/" + encodeURIComponent(savedCalendar.id),
@@ -503,7 +531,8 @@
       extendedProperties: {
         private: {
           syncHub: "onecampus-v1",
-          syncKey: course.key
+          syncKey: course.key,
+          syncTerm: snapshot.termStart + "|" + snapshot.termEnd
         }
       }
     };
@@ -560,6 +589,18 @@
       event.extendedProperties.private.syncKey;
   }
 
+  function belongsToTerm(event, snapshot) {
+    const properties = event.extendedProperties?.private || {};
+    if (properties.syncHub !== "onecampus-v1") return false;
+    if (properties.syncTerm) return properties.syncTerm === snapshot.termStart + "|" + snapshot.termEnd;
+    const start = event.start?.dateTime || event.start?.date || "";
+    const date = start.slice(0, 10);
+    if (!window.OneCampusData.validDate(date) || date < snapshot.termStart || date > snapshot.termEnd) return false;
+    if (!event.recurrence?.length) return true;
+    return event.recurrence.some(line => line.startsWith("RRULE:") &&
+      line.includes("UNTIL=" + snapshot.termEnd.replace(/-/g, "") + "T235959Z"));
+  }
+
   function sameEvent(existing, desired) {
     const oldStart = existing.start && (existing.start.dateTime || existing.start.date);
     const newStart = desired.start && (desired.start.dateTime || desired.start.date);
@@ -581,7 +622,8 @@
         encodeURIComponent(calendarId) + "/events/" + encodeURIComponent(eventId),
       {
         method: "DELETE",
-        headers: { Authorization: "Bearer " + token }
+        headers: { Authorization: "Bearer " + token },
+        signal: AbortSignal.timeout(20000)
       }
     );
     if (response.ok || response.status === 404 || response.status === 410) return;
@@ -592,15 +634,7 @@
     if (!snapshot || !Array.isArray(snapshot.courses) || snapshot.courses.length === 0) {
       throw new Error("沒有可同步的課程。");
     }
-    const completeness = snapshot.completeness || {};
-    const completeCoverage = snapshot.completeSnapshot === true &&
-      completeness.status === "term-complete" && completeness.integrity === true &&
-      completeness.coverageVerified === true && Array.isArray(completeness.weeksExpected) &&
-      completeness.weeksExpected.length > 0 && Array.isArray(completeness.weeksRead) &&
-      completeness.weeksRead.length === completeness.weeksExpected.length &&
-      completeness.weeksExpected.every(function (week) { return completeness.weeksRead.includes(week); }) &&
-      Boolean(snapshot.termStart && snapshot.termEnd);
-    if (!completeCoverage) {
+    if (!window.OneCampusData?.hasVerifiedTermCoverage(snapshot)) {
       throw new Error("目前資料不是經驗證的整學期完整快照；為保護其他週課程及 Google 日曆事件，已停止整學期同步與刪除。請完成並驗證整學期資料後再試。");
     }
 
@@ -621,6 +655,7 @@
     const existingByKey = new Map();
     const duplicates = [];
     for (const event of existingEvents) {
+      if (!belongsToTerm(event, snapshot)) continue;
       const key = managedKey(event);
       if (!key) continue;
       if (existingByKey.has(key)) duplicates.push(event);
@@ -700,10 +735,10 @@
       }
     }
     if (failed.length) {
-      throw new Error(
+      throw Object.assign(new Error(
         "無法讀取 " + failed.join("、") +
         " 的忙碌區間。請確認對方已分享「僅顯示忙碌／有空」的日曆權限。"
-      );
+      ), { failedCalendarIds: failed });
     }
     return Object.fromEntries(uniqueIds.map(function (id) { return [id, calendarResults[id]]; }));
   }
@@ -759,14 +794,7 @@
   // Keep an unconditional final integrity gate at the public sync boundary.
   const guardedSyncCourses = window.SyncHubGoogle.syncCourses;
   window.SyncHubGoogle.syncCourses = function (snapshot) {
-    const completeness = snapshot && snapshot.completeness || {};
-    const verified = snapshot && snapshot.completeSnapshot === true &&
-      completeness.status === "term-complete" && completeness.integrity === true &&
-      completeness.coverageVerified === true && Array.isArray(completeness.weeksExpected) &&
-      completeness.weeksExpected.length > 0 && Array.isArray(completeness.weeksRead) &&
-      completeness.weeksRead.length === completeness.weeksExpected.length &&
-      completeness.weeksExpected.every(function (week) { return completeness.weeksRead.includes(week); }) &&
-      Boolean(snapshot.termStart && snapshot.termEnd);
+    const verified = window.OneCampusData?.hasVerifiedTermCoverage(snapshot);
     if (!verified) return Promise.reject(new Error("目前資料不是經驗證的整學期完整快照；為保護其他週課程及 Google 日曆事件，已停止整學期同步與刪除。"));
     return guardedSyncCourses(snapshot);
   };

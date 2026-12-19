@@ -107,7 +107,10 @@
   let googleBusyFetchedAt = "";
   let toastTimer = 0;
   let working = false;
+  let workKind = "";
   let pendingRestore = null;
+  let restoreRevision = 0;
+  let noticeDismissed = false;
 
   function loadStoredState() {
     try {
@@ -150,10 +153,10 @@
       .then(function (info) {
         if (!info || !info.version || !info.sha256 || info.verified !== true) throw new Error("ZIP 版本驗證資訊不完整。");
         const builtAt = info.builtAt ? new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(info.builtAt)) : "未知";
-        target.textContent = "最新 ZIP：v" + info.version + " · " + builtAt + " · SHA-256 " + info.sha256.slice(0, 12) + "…（已驗證）。已安裝版本不會自動更新；下載新版後請在 chrome://extensions 重新載入。";
+        target.textContent = "最新下載版本 v" + info.version + " · " + builtAt + " · SHA-256 " + info.sha256.slice(0, 12) + "…（發布檔已驗證）。";
       })
       .catch(function () {
-        target.textContent = "ZIP 版本資訊尚未通過驗證；請重新打包後再部署。";
+        target.textContent = "暫時無法確認最新 ZIP 版本，請檢查網路後重新整理頁面。";
       });
   }
 
@@ -255,12 +258,6 @@
     });
   }
 
-  function allCourses() {
-    return snapshot.courses.concat((snapshot.exceptions || []).map(function (exception) {
-      return exception.replacement;
-    }).filter(Boolean));
-  }
-
   function currentWeekRangeLabel(dates) {
     const first = dateAtNoon(dates[0]);
     const lastDate = dates[dates.length - 1];
@@ -276,7 +273,11 @@
 
   function renderCalendar() {
     const dates = currentWeekDates();
-    const scheduledCourses = allCourses();
+    const coursesByDate = Object.fromEntries(dates.map(date => [date, coursesForDate(date)]));
+    const scheduledCourses = Object.values(coursesByDate).flat();
+    const now = new Date();
+    const today = taipeiDateString(now);
+    const currentMinute = clockMinutesInTaipei(now);
     const starts = scheduledCourses.map(function (course) { return clockMinutes(course.start); });
     const ends = scheduledCourses.map(function (course) { return clockMinutes(course.end); });
     for (const dateString of dates) {
@@ -294,26 +295,26 @@
     elements.calendarGrid.innerHTML =
       '<div class="calendar-headers"><span class="calendar-corner"></span>' +
       dates.map(function (dateString) {
-        const today = dateString === taipeiDateString(new Date());
-        return '<div class="calendar-day-head' + (today ? " today" : "") + '">' +
+        const isToday = dateString === today;
+        return '<div class="calendar-day-head' + (isToday ? " today" : "") + '"' + (isToday ? ' aria-current="date"' : '') + '>' +
           '<span>週' + DAY_NAMES[weekdayNumber(dateString) - 1] + '</span>' +
           '<strong>' + dateString.slice(8, 10) + '</strong></div>';
       }).join("") +
       '</div><div class="calendar-body" style="--track-height:' + ((visibleEndHour - visibleStartHour) * HOUR_HEIGHT) + 'px">' + renderTimeAxis() +
-      dates.map(renderDayTrack).join("") + '</div>';
+      dates.map(date => renderDayTrack(date, coursesByDate[date], date === today ? currentMinute : -1)).join("") + '</div>';
 
-    const count = dates.reduce(function (total, dateString) {
-      return total + coursesForDate(dateString).length;
-    }, 0);
+    const count = scheduledCourses.length;
     const busyLoaded = dates.every(function (dateString) {
       return Object.prototype.hasOwnProperty.call(googleBusyByDate, dateString);
     });
     elements.summaryCourseCount.textContent = String(count);
+    const weekRead = hasVerifiedTermCoverage(snapshot) && dates[0] <= snapshot.termEnd && dates[4] >= snapshot.termStart;
     elements.weekSubheading.textContent = count
-      ? "本週共 " + count + " 堂課 · " + (busyLoaded
+      ? "顯示週共 " + count + " 堂課 · " + (busyLoaded
         ? "Google 忙碌時段已載入" + (googleBusyFetchedAt ? " · " + new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(googleBusyFetchedAt)) : "")
         : "可更新 Google 忙碌時段")
-      : "這週沒有已匯入的課程";
+      : (weekRead ? "這週已確認沒有課程" : "這週沒有已匯入的課程，是否為空白週尚待確認") +
+        (busyLoaded ? " · Google 忙碌時段已載入" : "");
   }
 
   function renderTimeAxis() {
@@ -325,7 +326,7 @@
     return '<div class="time-axis" style="height:var(--track-height)">' + labels.join("") + '</div>';
   }
 
-  function renderDayTrack(dateString) {
+  function renderDayTrack(dateString, courses, currentMinute) {
     const busyEvents = (googleBusyByDate[dateString] || []).map(function (busy) {
       const top = ((busy.start - visibleStartHour * 60) / 60) * HOUR_HEIGHT + 1;
       const height = Math.max(6, ((busy.end - busy.start) / 60) * HOUR_HEIGHT - 2);
@@ -333,7 +334,15 @@
         'px" title="Google 忙碌時段 ' + formatClock(busy.start) + '–' + formatClock(busy.end) +
         '" aria-label="Google 忙碌時段 ' + formatClock(busy.start) + ' 至 ' + formatClock(busy.end) + '"></div>';
     }).join("");
-    const events = coursesForDate(dateString).map(function (course) {
+    const lanes = [];
+    const placements = courses.map(function (course) {
+      const start = clockMinutes(course.start);
+      const lane = lanes.findIndex(function (end) { return end <= start; });
+      const index = lane === -1 ? lanes.length : lane;
+      lanes[index] = clockMinutes(course.end);
+      return index;
+    });
+    const events = courses.map(function (course, index) {
       const start = clockMinutes(course.start);
       const end = clockMinutes(course.end);
       const visibleStart = Math.max(start, visibleStartHour * 60);
@@ -342,13 +351,17 @@
       const top = ((visibleStart - visibleStartHour * 60) / 60) * HOUR_HEIGHT + 2;
       const height = Math.max(31, ((visibleEnd - visibleStart) / 60) * HOUR_HEIGHT - 4);
       const location = course.location ? '<small>' + escapeHTML(course.location) + '</small>' : "";
-      const time = '<small class="event-time">' + course.start + '–' + course.end + '</small>';
+      const time = '<small class="event-time">' + escapeHTML(course.start) + '–' + escapeHTML(course.end) + '</small>';
+      const width = 100 / lanes.length;
+      const horizontal = lanes.length > 1 ? ';left:' + (placements[index] * width) + '%;width:calc(' + width + '% - 2px);right:auto' : "";
       return '<article class="course-event' + (course.date ? " one-off" : "") +
-        '" style="top:' + top + 'px;height:' + height + 'px" title="' +
-        escapeHTML(course.title + " " + course.start + "–" + course.end) + '">' +
+        '" tabindex="0" style="top:' + top + 'px;height:' + height + 'px' + horizontal + '" title="' +
+        escapeHTML(course.title + " " + course.start + "–" + course.end + (course.location ? " · " + course.location : "")) + '">' +
         '<strong>' + escapeHTML(course.title) + '</strong>' + location + time + '</article>';
     }).join("");
-    return '<div class="day-track" style="height:var(--track-height)" data-date="' + dateString + '">' + busyEvents + events + '</div>';
+    const nowLine = currentMinute >= visibleStartHour * 60 && currentMinute < visibleEndHour * 60
+      ? '<div class="now-line" title="目前時間" style="top:' + ((currentMinute - visibleStartHour * 60) / 60 * HOUR_HEIGHT) + 'px"></div>' : "";
+    return '<div class="day-track" style="height:var(--track-height)" data-date="' + dateString + '">' + busyEvents + events + nowLine + '</div>';
   }
 
   function renderTodayLabel() {
@@ -363,34 +376,35 @@
   function renderConnectionState() {
     const google = window.SyncHubGoogle;
     const profile = google.getProfile();
-    const connected = Boolean(profile && profile.email);
+    const remembered = Boolean(profile && profile.email);
+    const connected = google.searchAuthorizationState().connected;
     const imported = hasImportedSchedule();
     const hasWeeklyCourses = imported && snapshot.courses.some(function (course) { return Boolean(course.weekday); });
     const hasTermRange = Boolean(snapshot.termStart && snapshot.termEnd);
     const hasCompleteCoverage = hasVerifiedTermCoverage(snapshot);
-    const coverageLabel = hasCompleteCoverage ? "整學期完整" : snapshot.oneCampusTerm ? "已讀取學期課表" : "單週／部分資料";
+    const coverageLabel = hasCompleteCoverage ? "整學期完整" : snapshot.oneCampusTerm ? "學期資料待驗證" : "單週／部分資料";
 
-    elements.googleButtonLabel.textContent = connected ? "重新授權" : "連結 Google";
-    elements.summaryGoogleState.textContent = connected ? "已連結" : "未連線";
-    elements.calendarStatus.textContent = connected ? profile.email : "尚未連線";
+    elements.googleButtonLabel.textContent = remembered ? "重新授權" : "連結 Google";
+    elements.summaryGoogleState.textContent = connected ? "已連結" : remembered ? "待授權" : "未連線";
+    elements.calendarStatus.textContent = connected ? profile.email : remembered ? "需要重新授權" : "尚未連線";
     elements.calendarIndicator.classList.toggle("connected", connected);
     elements.sidebarGoogleDot.classList.toggle("connected", connected);
-    elements.sidebarStatusTitle.textContent = connected ? "Google 已連結" : "Google 尚未連線";
+    elements.sidebarStatusTitle.textContent = connected ? "Google 已連結" : remembered ? "Google 需要重新授權" : "Google 尚未連線";
     elements.sidebarStatusText.textContent = connected
       ? "忙碌時段查詢與課表日曆已可使用。"
       : "連結後即可讀取忙碌時段並同步課表。";
-    elements.settingsGoogleState.textContent = connected ? "已連結" : "未連線";
+    elements.settingsGoogleState.textContent = connected ? "已連結" : remembered ? "待授權" : "未連線";
     elements.settingsGoogleState.classList.toggle("ready", connected);
-    elements.disconnectGoogleBtn.hidden = !connected;
+    elements.disconnectGoogleBtn.hidden = !remembered;
     elements.googleSetupNote.textContent = connected
       ? "已連結 " + profile.email + "。Google 授權 Token 僅保存在目前頁面工作階段。"
-      : "尚未連線。Google OAuth Client ID 需由網站管理者設定。";
+      : remembered ? "已記住 " + profile.email + "。請按「連結 Google 帳戶」重新授權後使用。" : "連結 Google 帳戶即可查詢已分享的忙碌時段。";
 
     elements.oneCampusStatus.textContent = imported
       ? (snapshot.courses.length + " 筆課程 · " + coverageLabel)
       : "尚未由小工具同步";
     elements.oneCampusIndicator.classList.toggle("connected", imported && hasCompleteCoverage);
-    elements.settingsCampusState.textContent = imported ? "已同步" : "未連線";
+    elements.settingsCampusState.textContent = imported ? "已匯入" : "尚未匯入";
     elements.settingsCampusState.classList.toggle("ready", imported && hasCompleteCoverage);
     elements.campusSetupNote.textContent = imported
       ? "來源：" + snapshot.source + " · " + snapshot.courses.length + " 筆課程" +
@@ -401,16 +415,16 @@
     elements.syncStatePill.textContent = ready ? "可同步" : (imported ? "需檢查" : "待設定");
     elements.syncStatePill.classList.toggle("ready", ready);
     elements.syncStatePill.classList.toggle("warning", imported && !hasCompleteCoverage);
-    elements.syncCalendarBtn.disabled = working;
-    elements.syncCalendarBtn.textContent = working ? "同步中…" : "同步課表至 Google 日曆";
+    elements.syncCalendarBtn.disabled = working || !ready;
+    elements.syncCalendarBtn.textContent = workKind === "sync" ? "同步中…" : "同步課表至 Google 日曆";
     elements.syncFootnote.textContent = !imported
       ? "先在 OneCampus 課表頁使用小工具傳送完整課表，再同步至專屬日曆。"
       : !hasCompleteCoverage
-        ? "目前課表已保存在網站。Google 日曆的整學期同步尚未開放。"
+        ? "目前課表已保存在網站，但學期完整性尚未驗證。為保護 Google 既有事件，整學期同步已暫停。"
         : hasWeeklyCourses && !hasTermRange
           ? "每週課程需要學期起迄日，請重新匯入包含學期範圍的資料。"
         : connected
-          ? "只更新同頻建立並標記的課表事件，不會修改其他日曆。"
+          ? "只更新客製曆建立並標記的課表事件。"
           : "連結 Google 後即可建立專屬課表日曆。";
 
     elements.summarySource.textContent = imported
@@ -424,13 +438,13 @@
     if (!imported) {
       elements.demoBadge.hidden = true;
       elements.sourceNotice.hidden = false;
-      elements.sourceNoticeText.innerHTML = "<strong>課表尚未匯入。</strong>在已登入的 OneCampus 課表頁按小工具的「讀取整學期課表」。";
+      elements.sourceNoticeText.innerHTML = "<strong>課表尚未匯入。</strong>先使用上方的安裝小工具／匯入指南，即可開始。";
     } else if (imported && !hasCompleteCoverage) {
       elements.demoBadge.hidden = false;
-      elements.demoBadge.textContent = snapshot.oneCampusTerm ? "已匯入學期課表" : "資料待確認";
+      elements.demoBadge.textContent = "資料待驗證";
       elements.sourceNotice.hidden = false;
       elements.sourceNoticeText.textContent = snapshot.oneCampusTerm
-        ? "已匯入 OneCampus 課表。請使用上一週和下一週查看各週課程。"
+        ? "已匯入 OneCampus 課表，可切換週次查看；完整性尚未驗證，Google 整學期同步仍暫停。"
         : "目前是單週或部分課程資料。其他既有週次已保留，整學期 Google 同步已暫停。";
     } else if (hasWeeklyCourses && !hasTermRange) {
       elements.demoBadge.hidden = false;
@@ -442,6 +456,7 @@
       elements.sourceNotice.hidden = true;
       elements.sourceNoticeText.textContent = "";
     }
+    if (noticeDismissed) elements.sourceNotice.hidden = true;
   }
 
   function relativeTime(value) {
@@ -477,11 +492,18 @@
   }
 
   function renderHistory() {
-    if (!history.length) {
+    const entries = history.concat(importReceipts.filter(receipt => receipt && typeof receipt === "object").map(receipt => ({
+      label: "OneCampus → 客製曆",
+      result: "收到 " + receipt.received + " · 保存 " + receipt.saved + (receipt.failed ? " · 未保存 " + receipt.failed : ""),
+      failed: Boolean(receipt.failed),
+      at: receipt.savedAt
+    }))).filter(entry => entry && Number.isFinite(Date.parse(entry.at)))
+      .sort((left, right) => Date.parse(right.at) - Date.parse(left.at)).slice(0, 8);
+    if (!entries.length) {
       elements.syncHistory.innerHTML = '<p class="empty-history">尚無同步記錄。</p>';
       return;
     }
-    elements.syncHistory.innerHTML = history.map(function (entry) {
+    elements.syncHistory.innerHTML = entries.map(function (entry) {
       const stamp = new Intl.DateTimeFormat("zh-TW", {
         timeZone: "Asia/Taipei",
         month: "numeric",
@@ -496,20 +518,25 @@
     }).join("");
   }
 
-  function setWorking(value) {
+  function setWorking(value, kind = "") {
     working = Boolean(value);
-    elements.syncCalendarBtn.disabled = working;
-    elements.syncCalendarBtn.textContent = working ? "同步中…" : "同步課表至 Google 日曆";
+    workKind = working ? kind : "";
+    renderConnectionState();
     elements.findSlotsBtn.disabled = working;
     elements.contactSearchButton.disabled = working;
     elements.refreshBusyBtn.disabled = working;
-    if (working) elements.findSlotsBtn.textContent = "查詢中…";
-    else elements.findSlotsBtn.textContent = "搜尋未來 30 天";
+    if (workKind === "availability") elements.findSlotsBtn.textContent = "查詢中…";
+    else elements.findSlotsBtn.textContent = "查詢共同空檔";
+    elements.refreshBusyBtn.textContent = workKind === "busy" ? "讀取中…" : "更新 Google 忙碌";
+    document.getElementById("connectGoogleTop").disabled = working || authorizingSearch;
+    document.getElementById("settingsConnectGoogleBtn").disabled = working || authorizingSearch;
+    elements.disconnectGoogleBtn.disabled = working || authorizingSearch;
     renderSearchPermissions();
   }
 
   async function connectGoogle() {
-    setWorking(true);
+    if (working || authorizingSearch) return;
+    setWorking(true, "connect");
     try {
       const previousProfile = window.SyncHubGoogle.getProfile();
       const profile = await window.SyncHubGoogle.connect();
@@ -532,10 +559,14 @@
         busyError = error;
       }
       renderConnectionState();
-      if (busyError) showToast("Google 已連結，但忙碌時段讀取失敗。", true);
+      if (busyError) showToast("Google 忙碌時段讀取失敗：" + (busyError.message || "請重新查詢。"), true);
       else showToast("已連結 " + (profile.email || "Google 帳戶") + "，並讀取 " + busyCount + " 段忙碌時段。");
     } catch (error) {
-      showToast(error.message || "Google 連線失敗。", true);
+      const message = error.code === "popup_closed" ? "Google 授權視窗已關閉，請重新連結。" :
+        error.code === "popup_failed_to_open" ? "無法開啟授權視窗，請允許瀏覽器彈出式視窗後重試。" :
+        error.code === "access_denied" ? "Google 授權未獲同意。可重新連結並選擇需要的權限。" :
+        error.message || "Google 連線失敗，請檢查網路後重試。";
+      showToast(message, true);
     } finally {
       setWorking(false);
       renderConnectionState();
@@ -543,6 +574,7 @@
   }
 
   async function syncCalendar() {
+    if (working) return;
     if (!snapshot || !snapshot.courses.length) {
       showToast("請先使用 OneCampus 小工具傳送課表。", true);
       return;
@@ -552,7 +584,14 @@
       return;
     }
 
-    setWorking(true);
+    const google = window.SyncHubGoogle;
+    const profile = google.getProfile();
+    if (!google.searchAuthorizationState().connected || !profile?.email) {
+      showToast("請先重新連結 Google 帳戶。", true);
+      return;
+    }
+    if (!window.confirm("確認將此裝置的完整課表同步至 " + profile.email + " 的客製曆專屬日曆？")) return;
+    setWorking(true, "sync");
     try {
       const result = await window.SyncHubGoogle.syncCourses(snapshot);
       lastSyncAt = new Date().toISOString();
@@ -569,14 +608,7 @@
   }
 
   function hasVerifiedTermCoverage(value) {
-    const completeness = value && value.completeness || {};
-    return value && value.completeSnapshot === true &&
-      completeness.status === "term-complete" && completeness.integrity === true &&
-      completeness.coverageVerified === true && Array.isArray(completeness.weeksExpected) &&
-      completeness.weeksExpected.length > 0 && Array.isArray(completeness.weeksRead) &&
-      completeness.weeksRead.length === completeness.weeksExpected.length &&
-      completeness.weeksExpected.every(function (week) { return completeness.weeksRead.includes(week); }) &&
-      Boolean(value.termStart && value.termEnd);
+    return window.OneCampusData.hasVerifiedTermCoverage(value);
   }
 
   function clockMinutesInTaipei(value) {
@@ -628,12 +660,14 @@
   }
 
   async function refreshGoogleBusy() {
+    if (working || authorizingSearch) return;
     const profile = window.SyncHubGoogle.getProfile();
-    if (!profile || !profile.email) {
-      showToast("請先連結 Google 帳戶。", true);
+    if (!profile || !profile.email || !window.SyncHubGoogle.searchAuthorizationState().connected) {
+      showToast("請先連結或重新授權 Google 帳戶。", true);
+      renderConnectionState();
       return;
     }
-    setWorking(true);
+    setWorking(true, "busy");
     try {
       const count = await fetchGoogleBusyData();
       showToast("已讀取本週 Google 忙碌時段，共 " + count + " 段。");
@@ -646,6 +680,9 @@
 
   function importOneCampusPayload(payload) {
     const normalized = window.OneCampusData.normalizeSnapshot(payload);
+    if (!hasVerifiedTermCoverage(normalized) && normalized.courses.some(course => !course.date)) {
+      throw new Error("這批不完整課表缺少實際上課日期，請使用最新版小工具重新匯入。");
+    }
     const previousSnapshot = snapshot;
     snapshot = hasVerifiedTermCoverage(normalized)
       ? normalized
@@ -657,6 +694,7 @@
       stored.snapshot = previousSnapshot;
       throw new Error("網站未能保存課表：" + persisted.error);
     }
+    noticeDismissed = false;
     renderAll();
     showToast(hasVerifiedTermCoverage(normalized)
       ? "已匯入經驗證的整學期課表，共 " + normalized.courses.length + " 筆課程。"
@@ -736,6 +774,7 @@
       else button.removeAttribute("aria-current");
     }
     document.getElementById("topbarViewName").textContent = viewNames[viewName] || viewNames.calendar;
+    if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
   }
 
   function renderSearchContacts() {
@@ -784,9 +823,11 @@
   }
 
   function renderSelectedContacts() {
+    document.getElementById("selectedPeopleLabel").textContent = "已選同學（" + selectedContacts.length + " 位）";
     elements.selectedPeople.innerHTML = selectedContacts.map(function (contact, index) {
-      return '<span class="selected-person">' + escapeHTML(contact.name) +
-        '<button type="button" data-remove-contact="' + index + '" aria-label="移除 ' + escapeHTML(contact.name) + '">×</button></span>';
+      return '<span class="selected-person" title="' + escapeHTML(contact.email) + '"><span>' + escapeHTML(contact.name) +
+        (contact.name === contact.email ? "" : '<small class="selected-email">' + escapeHTML(contact.email) + '</small>') + '</span>' +
+        '<button type="button" data-remove-contact="' + index + '" aria-label="移除 ' + escapeHTML(contact.name + " " + contact.email) + '">×</button></span>';
     }).join("");
   }
 
@@ -831,12 +872,12 @@
     elements.searchConnectGoogleBtn.disabled = authorizingSearch || working;
     const directoryReady = state.directory && !searchIssues.directory?.blocked;
     const contactsReady = state.contacts && !searchIssues.contacts?.blocked;
-    elements.directoryAuthBtn.disabled = !state.email || working || authorizingSearch || directoryReady;
-    elements.contactsAuthBtn.disabled = !state.email || working || authorizingSearch || contactsReady;
+    elements.directoryAuthBtn.disabled = !state.connected || working || authorizingSearch || directoryReady;
+    elements.contactsAuthBtn.disabled = !state.connected || working || authorizingSearch || contactsReady;
     elements.directoryAuthBtn.textContent = directoryReady ? "學校目錄已授權" : (searchIssues.directory ? "重新授權學校目錄" : "授權學校目錄");
     elements.contactsAuthBtn.textContent = contactsReady ? "個人聯絡人已授權" : (searchIssues.contacts ? "重新授權個人聯絡人" : "授權個人聯絡人");
     const notices = Object.values(searchIssues).map(issue => issue.message);
-    elements.searchPermissionStatus.textContent = notices.join(" ") || (!state.email
+    elements.searchPermissionStatus.textContent = notices.join(" ") || (!state.connected
       ? "請先連結學校 Google 帳號，接著授權學校目錄。"
       : directoryReady ? "學校目錄唯讀授權已取得。可直接輸入姓名搜尋。" : "按「授權學校目錄」開啟組織姓名搜尋。");
     if (state.connected && !state.calendar && !searchIssues.calendar) {
@@ -1056,7 +1097,7 @@
     if (!available.length) {
       elements.slotResults.innerHTML =
         '<div class="empty-state"><span class="empty-orbit" aria-hidden="true"><i></i><i></i></span>' +
-        '<strong>未找到符合條件的時段</strong><p>可縮短最短空檔，或改選列出全部空檔。</p></div>';
+        '<strong>未找到符合條件的時段</strong><p>可縮短最短空檔、改選列出全部空檔，或增加查詢日期範圍。</p></div>';
       return totalSlots;
     }
 
@@ -1071,9 +1112,11 @@
   }
 
   async function findAvailableSlots() {
+    if (working || authorizingSearch) return;
     const profile = window.SyncHubGoogle.getProfile();
-    if (!profile || !profile.email) {
-      elements.availabilityFeedback.textContent = "請先連結 Google 帳戶。";
+    if (!profile || !profile.email || !window.SyncHubGoogle.searchAuthorizationState().connected) {
+      elements.availabilityFeedback.textContent = "請先連結 Google 帳戶，或重新授權已記住的帳戶。";
+      renderSearchPermissions();
       return;
     }
     const ownEmail = profile.email.toLowerCase();
@@ -1092,15 +1135,17 @@
 
     resetAvailabilityResults();
     const revision = availabilityRevision;
-    setWorking(true);
+    setWorking(true, "availability");
     elements.availabilityFeedback.textContent = "";
     try {
       const today = taipeiDateString(new Date());
-      const dates = Array.from({ length: AVAILABILITY_DAYS }, function (_, index) { return addDays(today, index); }).filter(function (dateString) {
+      const selectedRange = Number(document.getElementById("meetingRange").value);
+      const days = [7, 14, 30].includes(selectedRange) ? selectedRange : AVAILABILITY_DAYS;
+      const dates = Array.from({ length: days }, function (_, index) { return addDays(today, index); }).filter(function (dateString) {
         const day = weekdayNumber(dateString);
         return day >= 1 && day <= 5;
       });
-      const lastDate = addDays(today, AVAILABILITY_DAYS);
+      const lastDate = addDays(today, days);
       const ids = [ownEmail].concat(classmates.map(function (contact) { return contact.email; }));
       const timeMin = dates[0] + "T00:00:00+08:00";
       const timeMax = lastDate + "T00:00:00+08:00";
@@ -1114,12 +1159,18 @@
       if (revision !== availabilityRevision) return;
       elements.slotResults.innerHTML =
         '<div class="empty-state"><span class="empty-orbit" aria-hidden="true"><i></i><i></i></span>' +
-        '<strong>無法確認共同空檔</strong><p>' + escapeHTML(error.message || "請確認 Google 授權與日曆分享狀態。") + '</p></div>';
+        '<strong>無法確認共同空檔</strong><p>' + escapeHTML(error.failedCalendarIds
+          ? "無法讀取：" + error.failedCalendarIds.map(id => {
+            const person = classmates.find(item => item.email === id);
+            return person && person.name !== id ? person.name + "（" + id + "）" : id;
+          }).join("、") + "。請對方在 Google 日曆的分享設定授予你至少忙碌／有空權限，再重新查詢。"
+          : error.message || "請確認 Google 授權與日曆分享狀態。") + '</p></div>';
       elements.slotResults.classList.add("empty-results");
       elements.slotCount.textContent = "無法查詢";
       elements.availabilityFeedback.textContent = "";
     } finally {
       setWorking(false);
+      renderConnectionState();
     }
   }
 
@@ -1168,20 +1219,64 @@
       throw new Error("這不是可支援的客製曆完整備份檔。");
     }
     const state = value.appData.state;
-    if (!state || typeof state !== "object") throw new Error("備份缺少本機課表資料。");
-    if (state.snapshot && Array.isArray(state.snapshot.courses) && state.snapshot.courses.length) {
-      const schedule = state.snapshot;
-      if (schedule.hideUndatedOneCampus) {
-        const dated = schedule.courses.filter(function (course) { return course.date; });
-        const undated = schedule.courses.filter(function (course) { return !course.date; });
-        if (dated.length) window.OneCampusData.normalizeSnapshot({ courses: dated });
-        if (undated.length) window.OneCampusData.normalizeSnapshot({ ...schedule, courses: undated });
-      } else {
-        window.OneCampusData.normalizeSnapshot(schedule);
+    const isObject = item => item && typeof item === "object" && !Array.isArray(item);
+    const validTimestamp = item => typeof item === "string" && Number.isFinite(Date.parse(item));
+    if (!isObject(state)) throw new Error("備份缺少本機課表資料。");
+    if (state.lastSyncAt && !validTimestamp(state.lastSyncAt)) throw new Error("備份同步時間無效。");
+    if (state.history !== undefined && (!Array.isArray(state.history) || state.history.some(entry =>
+      !isObject(entry) || !validTimestamp(entry.at) || typeof entry.label !== "string" || typeof entry.result !== "string"))) {
+      throw new Error("備份同步紀錄格式錯誤。");
+    }
+    if (state.importReceipts !== undefined && (!Array.isArray(state.importReceipts) || state.importReceipts.some(receipt =>
+      !isObject(receipt) || typeof receipt.importId !== "string" || !receipt.importId))) {
+      throw new Error("備份匯入紀錄格式錯誤。");
+    }
+    const schedule = state.snapshot;
+    if (schedule !== undefined && schedule !== null) {
+      if (!isObject(schedule) || typeof schedule.source !== "string" || !Array.isArray(schedule.courses) ||
+          (schedule.exceptions !== undefined && !Array.isArray(schedule.exceptions))) throw new Error("備份課表格式錯誤。");
+      if (schedule.completeness !== undefined && (!isObject(schedule.completeness) ||
+          ["weeksRead", "weeksExpected"].some(key => schedule.completeness[key] !== undefined &&
+            (!Array.isArray(schedule.completeness[key]) || schedule.completeness[key].some(week => !window.OneCampusData.validDate(week)))))) {
+        throw new Error("備份課表週次紀錄格式錯誤。");
+      }
+      const validCourse = course => isObject(course) && typeof course.key === "string" && Boolean(course.key) &&
+        typeof course.title === "string" && course.title.trim() &&
+        typeof course.start === "string" && typeof course.end === "string" &&
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(course.start) && /^([01]\d|2[0-3]):[0-5]\d$/.test(course.end) &&
+        course.start < course.end && (course.date ? typeof course.date === "string" && course.date === course.date.trim() && window.OneCampusData.validDate(course.date) :
+          Number.isInteger(course.weekday) && course.weekday >= 1 && course.weekday <= 7);
+      if (schedule.courses.some(course => !validCourse(course)) ||
+          new Set(schedule.courses.map(course => course.key)).size !== schedule.courses.length ||
+          (schedule.exceptions || []).some(exception => !isObject(exception) ||
+            !window.OneCampusData.validDate(exception.date) || typeof exception.sourceId !== "string" ||
+            !["replace", "cancel"].includes(exception.action) || (exception.action === "replace" ? !validCourse(exception.replacement) : Boolean(exception.replacement))) ||
+          (schedule.termStart && !window.OneCampusData.validDate(schedule.termStart)) ||
+          (schedule.termEnd && !window.OneCampusData.validDate(schedule.termEnd)) ||
+          (schedule.termStart && schedule.termEnd && schedule.termStart > schedule.termEnd)) {
+        throw new Error("備份課程的日期、時間或異動格式無效。");
+      }
+      if (!hasVerifiedTermCoverage(schedule)) {
+        schedule.completeSnapshot = false;
+        if (schedule.completeness?.status === "term-complete") {
+          schedule.completeness = { ...schedule.completeness, status: "partial-term", integrity: false, coverageVerified: false };
+        }
       }
     }
-    for (const key of ["calendarRecords", "googleProfile"]) {
-      if (value.appData[key] !== null && value.appData[key] !== undefined) JSON.parse(value.appData[key]);
+    const profile = value.appData.googleProfile == null ? null : JSON.parse(value.appData.googleProfile);
+    if (profile && (!isObject(profile) || typeof profile.email !== "string" || !EMAIL_PATTERN.test(profile.email))) {
+      throw new Error("備份的 Google 帳戶格式錯誤。");
+    }
+    const currentEmail = window.SyncHubGoogle.getProfile()?.email;
+    if (currentEmail && profile && currentEmail.toLowerCase() !== profile.email.toLowerCase()) {
+      throw new Error("備份屬於不同的 Google 帳戶。請在連線設定中斷目前帳戶後，再重新選取備份。");
+    }
+    const rawRecords = value.appData.calendarRecords == null ? [] : JSON.parse(value.appData.calendarRecords);
+    const records = Array.isArray(rawRecords) ? rawRecords : [rawRecords];
+    if (records.some(record => !isObject(record) || typeof record.id !== "string" || !record.id ||
+        typeof record.email !== "string" || !EMAIL_PATTERN.test(record.email) ||
+        ["primary", record.email.toLowerCase()].includes(record.id.toLowerCase()))) {
+      throw new Error("備份的專屬日曆設定格式錯誤。");
     }
     return value;
   }
@@ -1199,7 +1294,9 @@
   }
 
   function confirmRestore() {
-    if (!pendingRestore) return;
+    if (!pendingRestore || working || authorizingSearch) return;
+    try { validateBackup(pendingRestore); }
+    catch (error) { showToast(error.message, true); return; }
     const before = buildBackup();
     downloadJson(before, "custom-calendar-before-restore-" + taipeiDateString(new Date()).replace(/-/g, "") + ".json");
     const rollback = {
@@ -1212,7 +1309,8 @@
       const data = pendingRestore.appData;
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data.state));
       restoreStorageValue(CALENDAR_RECORDS_KEY, data.calendarRecords);
-      restoreStorageValue(GOOGLE_PROFILE_KEY, data.googleProfile);
+      // An in-memory authenticated account cannot be replaced by a local backup.
+      if (!window.SyncHubGoogle.getProfile()) restoreStorageValue(GOOGLE_PROFILE_KEY, data.googleProfile);
       restoreStorageValue(ONBOARDING_KEY, data.onboardingDismissed);
       if (localStorage.getItem(STORAGE_KEY) !== JSON.stringify(data.state)) throw new Error("瀏覽器未確認寫入還原資料。");
       stored = loadStoredState();
@@ -1221,6 +1319,7 @@
       importReceipts = Array.isArray(stored.importReceipts) ? stored.importReceipts.slice(0, 30) : [];
       lastSyncAt = stored.lastSyncAt || "";
       pendingRestore = null;
+      noticeDismissed = false;
       setRestorePreview("", false);
       elements.restoreBackupInput.value = "";
       renderAll();
@@ -1232,17 +1331,29 @@
         restoreStorageValue(GOOGLE_PROFILE_KEY, rollback.googleProfile);
         restoreStorageValue(ONBOARDING_KEY, rollback.onboarding);
       } catch (rollbackError) { /* Preserve the primary error. */ }
+      stored = loadStoredState();
+      snapshot = snapshotForDisplay(stored.snapshot);
+      history = Array.isArray(stored.history) ? stored.history.slice(0, 8) : [];
+      importReceipts = Array.isArray(stored.importReceipts) ? stored.importReceipts.slice(0, 30) : [];
+      lastSyncAt = stored.lastSyncAt || "";
+      renderAll();
       showToast("還原失敗，已嘗試保留原本資料：" + (error.message || "未知錯誤"), true);
     }
   }
 
   function clearLocalSchedule() {
     if (!window.confirm("要清除這台裝置保存的課表與同步記錄嗎？Google 日曆中的課程不會被刪除。")) return;
+    const before = { snapshot, history, lastSyncAt, importReceipts };
     snapshot = emptySnapshot;
-    stored.snapshot = snapshot;
     history = [];
     lastSyncAt = "";
-    persistState();
+    importReceipts = [];
+    if (!persistState().ok) {
+      ({ snapshot, history, lastSyncAt, importReceipts } = before);
+      return;
+    }
+    stored.snapshot = snapshot;
+    noticeDismissed = false;
     renderAll();
     showToast("本機課表資料已清除。");
   }
@@ -1324,6 +1435,7 @@
         detail.result = { error: "網站未能保存課表：" + persistence.error };
         return;
       }
+      noticeDismissed = false;
       const firstVisibleCourse = normalized.courses.map(function (course) { return course.date; })
         .sort().find(function (day) { return weekdayNumber(day) <= 5; });
       if (firstVisibleCourse && !currentWeekDates().some(function (day) {
@@ -1355,11 +1467,12 @@
       button.addEventListener("click", function () { setActiveView(button.dataset.view); });
     }
     for (const button of document.querySelectorAll("[data-open-view]")) {
-      button.addEventListener("click", function () { setActiveView(button.dataset.openView); });
+      button.addEventListener("click", function (event) { event.preventDefault(); setActiveView(button.dataset.openView); });
     }
     document.getElementById("connectGoogleTop").addEventListener("click", connectGoogle);
     document.getElementById("settingsConnectGoogleBtn").addEventListener("click", connectGoogle);
     document.getElementById("disconnectGoogleBtn").addEventListener("click", function () {
+      if (working || authorizingSearch) return;
       window.SyncHubGoogle.disconnect();
       googleBusyByDate = {};
       googleBusyFetchedAt = "";
@@ -1376,15 +1489,21 @@
       button.addEventListener("click", connectGoogle);
     });
     const helpDialog = document.getElementById("extensionHelpDialog");
-    function showExtensionHelp() { helpDialog.showModal(); }
+    function showExtensionHelp() { if (!helpDialog.open) helpDialog.showModal(); }
     document.getElementById("settingsExtensionHelpBtn").addEventListener("click", showExtensionHelp);
+    document.querySelectorAll("[data-extension-help]").forEach(button => button.addEventListener("click", showExtensionHelp));
     document.getElementById("closeExtensionHelp").addEventListener("click", function () { helpDialog.close(); });
+    document.getElementById("finishExtensionHelp").addEventListener("click", function () { helpDialog.close(); });
+    document.getElementById("helpOpenCampusBtn").addEventListener("click", openOneCampus);
     const firstVisitDialog = document.getElementById("firstVisitDialog");
-    document.getElementById("firstVisitDone").addEventListener("click", function () {
-      if (document.getElementById("dontShowSetupAgain").checked) {
-        try { localStorage.setItem(ONBOARDING_KEY, "true"); } catch (error) { /* Dismiss only for this visit. */ }
-      }
+    firstVisitDialog.addEventListener("close", function () {
+      try { localStorage.setItem(ONBOARDING_KEY, "true"); } catch (error) { /* Dismiss for this visit. */ }
+    });
+    document.getElementById("setupHelpBtn").addEventListener("click", function () { firstVisitDialog.showModal(); });
+    document.getElementById("firstVisitDone").addEventListener("click", function () { firstVisitDialog.close(); });
+    document.getElementById("firstVisitAvailability").addEventListener("click", function () {
       firstVisitDialog.close();
+      setActiveView("availability");
     });
     document.getElementById("firstVisitConnections").addEventListener("click", function () {
       firstVisitDialog.close();
@@ -1395,6 +1514,7 @@
     elements.thisWeekBtn.addEventListener("click", function () { weekOffset = 0; renderCalendar(); });
     elements.refreshBusyBtn.addEventListener("click", refreshGoogleBusy);
     document.getElementById("dismissNotice").addEventListener("click", function () {
+      noticeDismissed = true;
       elements.sourceNotice.hidden = true;
     });
     elements.directoryAuthBtn.addEventListener("click", () => requestSearchAuthorization("directory"));
@@ -1437,14 +1557,19 @@
       resetAvailabilityResults();
     });
     elements.customDuration.addEventListener("input", resetAvailabilityResults);
+    document.getElementById("meetingRange").addEventListener("change", resetAvailabilityResults);
     elements.findSlotsBtn.addEventListener("click", findAvailableSlots);
     elements.exportBackupBtn.addEventListener("click", exportBackup);
     elements.chooseRestoreBtn.addEventListener("click", function () { elements.restoreBackupInput.click(); });
     elements.restoreBackupInput.addEventListener("change", function () {
+      const revision = ++restoreRevision;
+      pendingRestore = null;
+      setRestorePreview("", false);
       const file = elements.restoreBackupInput.files && elements.restoreBackupInput.files[0];
       if (!file) return;
       const reader = new FileReader();
       reader.onload = function () {
+        if (revision !== restoreRevision) return;
         try {
           pendingRestore = validateBackup(JSON.parse(String(reader.result || "")));
           setRestorePreview(describeBackup(pendingRestore), true);
@@ -1455,16 +1580,22 @@
           showToast(error.message || "備份檔無法讀取。", true);
         }
       };
-      reader.onerror = function () { showToast("無法讀取備份檔。", true); };
+      reader.onerror = function () {
+        if (revision !== restoreRevision) return;
+        elements.restoreBackupInput.value = "";
+        showToast("無法讀取備份檔，請重新選擇。", true);
+      };
       reader.readAsText(file, "utf-8");
     });
     elements.confirmRestoreBtn.addEventListener("click", confirmRestore);
     elements.cancelRestoreBtn.addEventListener("click", function () {
+      restoreRevision++;
       pendingRestore = null;
       elements.restoreBackupInput.value = "";
       setRestorePreview("", false);
     });
     document.getElementById("clearDataBtn").addEventListener("click", clearLocalSchedule);
+    window.addEventListener("focus", function () { renderConnectionState(); renderSearchPermissions(); });
   }
 
   bindEvents();
@@ -1474,6 +1605,10 @@
   window.addEventListener("hashchange", receiveOneCampusExtensionPayload);
   renderAll();
   loadExtensionVersion();
+  if (typeof window.setInterval === "function") window.setInterval(function () {
+    renderConnectionState();
+    renderSearchPermissions();
+  }, 60000);
   try {
     if (localStorage.getItem(ONBOARDING_KEY) !== "true") document.getElementById("firstVisitDialog").showModal();
   } catch (error) {

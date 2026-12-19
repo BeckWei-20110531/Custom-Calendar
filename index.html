@@ -15,7 +15,7 @@
   <body>
     <div class="app-shell">
       <aside class="sidebar">
-        <a class="brand" href="#calendar" aria-label="客製曆首頁">
+        <a class="brand" href="#calendar" data-open-view="calendar" aria-label="客製曆首頁">
           <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
           <span class="brand-name">客製曆<small>CUSTOM CAL</small></span>
         </a>
@@ -23,7 +23,6 @@
         <div class="workspace-switcher">
           <span class="workspace-avatar">數</span>
           <span><strong>我的課表</strong><small>個人工作區</small></span>
-          <span class="switcher-chevron" aria-hidden="true">⌄</span>
         </div>
 
         <nav class="main-nav" aria-label="主要功能">
@@ -68,6 +67,7 @@
             <span id="topbarViewName">課表總覽</span>
           </div>
           <div class="topbar-actions">
+            <button class="button button-secondary" id="setupHelpBtn" type="button">使用指南</button>
             <span class="today-label" id="todayLabel"></span>
             <button class="button button-google" id="connectGoogleTop" type="button">
               <span class="google-mark" aria-hidden="true">G</span>
@@ -86,7 +86,7 @@
               </div>
               <div class="heading-actions">
                 <button class="button button-secondary" type="button" id="openOneCampusBtn">開啟 OneCampus</button>
-                <a class="button button-primary" href="./downloads/onecampus-extension.zip" download>下載 OneCampus 小工具</a>
+                <button class="button button-primary" type="button" data-extension-help>安裝小工具／匯入</button>
               </div>
             </div>
 
@@ -98,7 +98,7 @@
 
             <div class="summary-grid" aria-label="本週課表摘要">
               <article class="summary-card">
-                <span class="summary-label">本週課程</span>
+                <span class="summary-label">顯示週課程</span>
                 <strong class="summary-value" id="summaryCourseCount">0</strong>
                 <span class="summary-caption" id="summarySource">等待 OneCampus 小工具</span>
               </article>
@@ -122,23 +122,24 @@
                       <h2 id="weekHeading">每週課表</h2>
                       <span class="demo-badge" id="demoBadge" hidden></span>
                     </div>
-                    <p id="weekSubheading">課程時間依照已匯入資料顯示</p>
+                    <p id="weekSubheading" role="status">課程時間依照已匯入資料顯示</p>
                   </div>
                   <div class="week-controls">
                     <button class="icon-button" type="button" id="previousWeekBtn" aria-label="上一週">‹</button>
                     <button class="button button-date" type="button" id="thisWeekBtn">本週</button>
                     <button class="icon-button" type="button" id="nextWeekBtn" aria-label="下一週">›</button>
                     <button class="button button-date" type="button" id="refreshBusyBtn">更新 Google 忙碌</button>
-                    <strong id="weekLabel"></strong>
+                    <strong id="weekLabel" aria-live="polite"></strong>
                   </div>
                 </div>
-                <div class="calendar-scroll">
+                <p class="calendar-scroll-hint">窄螢幕可左右滑動查看五天課表。</p>
+                <div class="calendar-scroll" tabindex="0" aria-label="每週課表，可水平捲動">
                   <div class="calendar" id="calendarGrid" aria-label="週一至週五行事曆"></div>
                 </div>
                 <div class="calendar-footer">
                   <div class="legend">
                     <span><i class="legend-swatch class-swatch"></i>固定課程</span>
-                    <span><i class="legend-swatch changed-swatch"></i>單日異動</span>
+                    <span><i class="legend-swatch changed-swatch"></i>指定日期課程</span>
                     <span><i class="legend-swatch google-swatch"></i>Google 忙碌時段</span>
                   </div>
                   <span class="calendar-timezone">Asia/Taipei</span>
@@ -166,7 +167,7 @@
                       <span class="connection-indicator" id="calendarIndicator"></span>
                     </div>
                   </div>
-                  <button class="button button-primary full-width" id="syncCalendarBtn" type="button">同步課表至 Google 日曆</button>
+                  <button class="button button-primary full-width" id="syncCalendarBtn" type="button" aria-describedby="syncFootnote">同步課表至 Google 日曆</button>
                   <p class="panel-footnote" id="syncFootnote">課表由 OneCampus 小工具讀取；Google 只會寫入本系統建立的專屬日曆。</p>
                 </section>
 
@@ -218,7 +219,8 @@
                 </form>
                 <p id="contactSearchStatus" class="form-feedback" role="status" aria-live="polite"></p>
                 <div id="contactResults" class="contact-results" aria-live="polite"></div>
-                <div class="selected-people" id="selectedPeople"></div>
+                <h3 class="field-label selected-label" id="selectedPeopleLabel">已選同學（0 位）</h3>
+                <div class="selected-people" id="selectedPeople" aria-labelledby="selectedPeopleLabel"></div>
                 <div class="meeting-controls">
                   <label class="field-label" for="meetingDuration">最短空檔</label>
                   <select id="meetingDuration">
@@ -233,8 +235,14 @@
                     <label class="field-label" for="customDuration">至少幾分鐘</label>
                     <input id="customDuration" type="number" inputmode="numeric" min="1" max="510" step="1" value="60">
                   </div>
-                  <p class="field-hint">搜尋未來 30 天，平日 08:25–16:55（台灣時間）。</p>
-                  <button class="button button-primary full-width" id="findSlotsBtn" type="button">搜尋未來 30 天</button>
+                  <label class="field-label" for="meetingRange">查詢日期範圍</label>
+                  <select id="meetingRange">
+                    <option value="7">未來 7 天</option>
+                    <option value="14">未來 14 天</option>
+                    <option value="30" selected>未來 30 天</option>
+                  </select>
+                  <p class="field-hint">從今天起，平日 08:25–16:55（台灣時間）。已過去的時間會排除。</p>
+                  <button class="button button-primary full-width" id="findSlotsBtn" type="button">查詢共同空檔</button>
                 </div>
                 <p class="form-feedback" id="availabilityFeedback" aria-live="polite"></p>
               </section>
@@ -276,13 +284,14 @@
                 </div>
                 <p class="eyebrow">課表來源</p>
                 <h2 id="campusSettingsTitle">OneCampus</h2>
-                <p>下載專用 ZIP 並在 Chrome 載入。登入 OneCampus 後，可以用小工具逐週讀取本學期課表。</p>
+                <p>在電腦版 Chrome 安裝小工具，登入 OneCampus 後讀取學期課表，確認預覽再匯入。</p>
                 <div class="settings-actions">
                   <a class="button button-primary" href="./downloads/onecampus-extension.zip" download>下載 ZIP</a>
                   <button class="button button-secondary" type="button" id="settingsExtensionHelpBtn">安裝步驟</button>
                   <button class="button button-secondary" type="button" id="settingsOpenCampusBtn">開啟 OneCampus</button>
                 </div>
                 <p class="setup-note" id="extensionVersion">ZIP 版本資訊讀取中…</p>
+                <p class="field-hint">網站無法可靠偵測已安裝版本，請在 Chrome 擴充功能管理頁確認。</p>
                 <div class="setup-note" id="campusSetupNote">目前等待 OneCampus 小工具傳送課表。</div>
               </section>
 
@@ -328,6 +337,7 @@
               <div class="sync-history" id="syncHistory">
                 <p class="empty-history">尚無同步記錄。</p>
               </div>
+              <p class="field-hint">備份包含本機課表、同步紀錄及帳戶資訊，請自行妥善保存。清除本機課表不會刪除 Google 日曆事件。</p>
             </section>
 
             <section class="implementation-note">
@@ -340,27 +350,29 @@
             <button class="notice-close" id="closeExtensionHelp" type="button" aria-label="關閉提示">×</button>
             <p class="eyebrow">OneCampus 小工具</p>
             <h2 id="extensionHelpTitle">安裝與同步步驟</h2>
-            <ol>
-              <li>下載「OneCampus 小工具 ZIP」，並解壓縮。</li>
-              <li>在 Chrome 開啟 <code>chrome://extensions</code>，開啟右上角「開發人員模式」。</li>
-              <li>點「載入未封裝項目」，選取剛才解壓縮後、內含 <code>manifest.json</code> 的資料夾。</li>
-              <li>登入 OneCampus，並開啟 TSCHOOLKit 的課表頁。</li>
-              <li>在小工具的「網站連線設定」儲存你的客製曆網址，按「讀取整學期課表」，確認預覽後匯入。</li>
+            <p class="dialog-intro">請使用電腦版 Chrome。手機及其他不支援此小工具的瀏覽器仍可以使用共同空檔及 Google 連線功能。</p>
+            <ol class="install-steps">
+              <li><strong>下載 ZIP。</strong> <a href="./downloads/onecampus-extension.zip" download>下載 OneCampus 小工具</a>。</li>
+              <li><strong>解壓縮。</strong>在下載資料夾找到 ZIP，選擇解壓縮到固定資料夾。</li>
+              <li><strong>開啟管理頁。</strong>在 Chrome 網址列輸入 <code>chrome://extensions</code> 並按 Enter。</li>
+              <li><strong>啟用開發人員模式。</strong>開啟管理頁右上角的開關。</li>
+              <li><strong>載入未封裝項目。</strong>按管理頁上方的同名按鈕。</li>
+              <li><strong>選擇資料夾。</strong>選取解壓縮後直接包含 <code>manifest.json</code> 的那一層資料夾。</li>
+              <li><strong>匯入課表。</strong>登入 OneCampus 並開啟 TSCHOOLKit 課表頁。在小工具的網站連線設定確認客製曆完整網址，儲存並按「連結」，再按「讀取整學期課表」，確認預覽後按「匯入客製曆」。</li>
             </ol>
+            <p class="field-hint">更新方式：下載新版 ZIP 並解壓縮至原本的資料夾，在擴充功能管理頁按重新載入；確認顯示的新版本號。</p>
+            <div class="dialog-actions"><button class="button button-secondary" type="button" id="helpOpenCampusBtn">開啟 OneCampus</button><button class="button button-primary" id="finishExtensionHelp" type="button">完成</button></div>
           </dialog>
 
           <dialog class="help-dialog first-visit-dialog" id="firstVisitDialog" aria-labelledby="firstVisitTitle">
             <p class="eyebrow">歡迎使用客製曆</p>
-            <h2 id="firstVisitTitle">首次設定指南</h2>
-            <p class="dialog-intro">依序完成以下設定，即可同步 OneCampus 課表、Google 日曆，並找出共同空檔。</p>
-            <ol>
-              <li><strong>連結 Google。</strong>按右上角「連結 Google」，同意讀取日曆時間與管理客製曆專屬課表日曆。</li>
-              <li><strong>安裝 OneCampus 小工具。</strong>在「連線設定」下載 ZIP、解壓縮；開啟 <code>chrome://extensions</code>、開啟開發人員模式，選擇「載入未封裝項目」。</li>
-              <li><strong>匯入 OneCampus 課表。</strong>登入後開啟 TSCHOOLKit 課表頁，在小工具儲存客製曆網址，讀取整學期課表並確認匯入。</li>
-              <li><strong>找同學空檔。</strong>在「共同空檔」輸入同學 Gmail；對方必須在 Google Calendar 將日曆分享給你，至少允許查看忙碌／有空。</li>
-            </ol>
-            <label class="dialog-check"><input id="dontShowSetupAgain" type="checkbox"> 之後不再顯示此說明</label>
-            <div class="dialog-actions"><button class="button button-secondary" id="firstVisitConnections" type="button">前往連線設定</button><button class="button button-primary" id="firstVisitDone" type="button">我知道了</button></div>
+            <h2 id="firstVisitTitle">你今天想做什麼？</h2>
+            <p class="dialog-intro">客製曆讓你整理學校課表、查看 Google 忙碌時段，並找出和同學都方便的時間。依你的需求選擇功能即可。</p>
+            <div class="guide-options">
+              <section><h3>找同學的共同空檔</h3><p>連結學校 Google 帳戶，再授權學校目錄，即可輸入姓名搜尋。也可以直接輸入完整信箱；對方需要分享忙碌／有空權限。</p><button class="button button-primary" type="button" id="firstVisitAvailability">前往共同空檔</button></section>
+              <section><h3>匯入我的 OneCampus 課表</h3><p>使用電腦版 Chrome 安裝小工具，登入 OneCampus 後讀取課表並確認匯入。若日後要同步到 Google，再連結 Google 帳戶。</p><button class="button button-secondary" type="button" id="firstVisitConnections">查看安裝與連線</button></section>
+            </div>
+            <div class="dialog-actions"><button class="button button-secondary" id="firstVisitDone" type="button">稍後再說</button></div>
           </dialog>
 
           <div class="toast" id="toast" role="status" aria-live="polite"></div>

@@ -1,7 +1,6 @@
 (function () {
   "use strict";
 
-  const TIME_PATTERN = /^([01]?\d|2[0-3]):([0-5]\d)$/;
   const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
   const DAY_NAMES = {
     "一": 1, "週一": 1, "周一": 1, "星期一": 1, "monday": 1, "mon": 1,
@@ -273,27 +272,49 @@
       : "single-week";
     const weeksRead = Array.isArray(raw.weeksRead) ? raw.weeksRead.filter(validDate) : [];
     const weeksExpected = Array.isArray(raw.weeksExpected) ? raw.weeksExpected.filter(validDate) : [];
-    const uniqueWeeksRead = new Set(weeksRead);
-    const uniqueWeeksExpected = new Set(weeksExpected);
-    const coverageVerified = raw.coverageVerified === true;
-    const rangeVerified = raw.termStart === termStart && raw.termEnd === termEnd && Boolean(termStart && termEnd);
-    const integrity = status === "term-complete" && raw.integrity === true && raw.coverageVerified === true && rangeVerified &&
-      coverageVerified && weeksExpected.length > 0 &&
-      uniqueWeeksRead.size === weeksRead.length && uniqueWeeksExpected.size === weeksExpected.length &&
-      weeksRead.length === weeksExpected.length &&
-      weeksExpected.every(function (week) { return weeksRead.includes(week); });
+    const integrity = raw.termStart === termStart && raw.termEnd === termEnd &&
+      verifiedCoverage(raw, termStart, termEnd);
     return {
       status: integrity ? "term-complete" : (status === "single-week" && !weeksRead.length ? "single-week" : "partial-term"),
       weeksRead,
       weeksExpected,
+      termStart,
+      termEnd,
       coverageVerified: integrity,
       integrity
     };
   }
 
+  function verifiedCoverage(value, termStart, termEnd) {
+    if (!value || value.status !== "term-complete" || value.integrity !== true || value.coverageVerified !== true ||
+        !validDate(termStart) || !validDate(termEnd) || termStart > termEnd ||
+        !Array.isArray(value.weeksExpected) || !Array.isArray(value.weeksRead)) return false;
+    const first = new Date(termStart + "T00:00:00Z");
+    first.setUTCDate(first.getUTCDate() - (first.getUTCDay() + 6) % 7);
+    const end = Date.parse(termEnd + "T00:00:00Z");
+    const expected = [];
+    for (let date = first.getTime(); date <= end && expected.length <= 53; date += 7 * 86400000) {
+      expected.push(new Date(date).toISOString().slice(0, 10));
+    }
+    if (!expected.length || expected.length > 53) return false;
+    return [value.weeksExpected, value.weeksRead].every(function (weeks) {
+      return weeks.length === expected.length && new Set(weeks).size === expected.length &&
+        expected.every(function (week) { return weeks.includes(week); });
+    });
+  }
+
+  function hasVerifiedTermCoverage(snapshot) {
+    const coverage = snapshot?.completeness;
+    return Boolean(snapshot && snapshot.completeSnapshot === true &&
+      (!coverage?.termStart || coverage.termStart === snapshot.termStart) &&
+      (!coverage?.termEnd || coverage.termEnd === snapshot.termEnd) &&
+      verifiedCoverage(coverage, snapshot.termStart, snapshot.termEnd));
+  }
+
   window.OneCampusData = {
     normalizeSnapshot,
     detectOverlaps,
-    validDate
+    validDate,
+    hasVerifiedTermCoverage
   };
 })();

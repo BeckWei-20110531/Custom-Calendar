@@ -1,7 +1,7 @@
 {
-    "version":  "1.3.4",
-    "builtAt":  "2026-12-19T15:18:17.7764656Z",
-    "archive":  "./downloads/onecampus-extension.zip",
-    "sha256":  "2d2050e6bf2733ba40f80de6e1e1b00a982234262478d1a108c74abd85746462",
-    "verified":  true
+  "version": "1.3.5",
+  "builtAt": "2026-12-20T15:58:12.2432503Z",
+  "archive": "./downloads/onecampus-extension.zip",
+  "sha256": "2cd58277cd2b5bc6a04586efa83f6537142816368ad6ab17a9761931bbf33f8d",
+  "verified": true
 }

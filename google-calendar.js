@@ -18,6 +18,8 @@
   const CONTACTS_SCOPE = "https://www.googleapis.com/auth/contacts.readonly";
   const CALENDAR_LIST_SCOPE = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
   const CALENDAR_READ_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
+  const CALENDAR_FREEBUSY_SCOPE = "https://www.googleapis.com/auth/calendar.freebusy";
+  const CALENDAR_WRITE_SCOPE = "https://www.googleapis.com/auth/calendar.app.created";
   const SEARCH_LIMIT = 12;
 
   let accessToken = "";
@@ -30,6 +32,20 @@
   let calendarListCache = null;
   let contactWarmup = null;
   let identityScriptPromise = null;
+  let calendarProblem = "";
+
+  function notifyAuthorizationChange() {
+    if (typeof window.dispatchEvent === "function") window.dispatchEvent(new Event("custom-calendar:authorization"));
+  }
+
+  function invalidateCalendarToken(token) {
+    if (accessToken !== token) return;
+    accessToken = "";
+    tokenExpiresAt = 0;
+    calendarProblem = "revoked";
+    clearSearchSession();
+    notifyAuthorizationChange();
+  }
 
   function configuredClientId() {
     const config = window.SYNC_HUB_CONFIG || {};
@@ -144,7 +160,9 @@
     grantedScopes = tokenScopes(response);
     identity = profile;
     verifiedEmail = email;
+    calendarProblem = "";
     saveProfile(profile);
+    notifyAuthorizationChange();
     return profile;
   }
 
@@ -154,7 +172,7 @@
   }
 
   async function connect() {
-    return authorizeCalendar("consent");
+    return authorizeCalendar("select_account consent");
   }
 
   function saveProfile(profile) {
@@ -194,6 +212,7 @@
     tokenExpiresAt = 0;
     grantedScopes = new Set();
     verifiedEmail = "";
+    calendarProblem = "";
     clearSearchSession();
     identity = null;
     try {
@@ -201,6 +220,22 @@
     } catch (error) {
       // Disconnect from the current page even when local storage is unavailable.
     }
+    notifyAuthorizationChange();
+  }
+
+  function refreshRememberedProfile() {
+    let next;
+    try { next = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null"); }
+    catch (error) { return false; }
+    if (String(next?.email || "").toLowerCase() === String(identity?.email || "").toLowerCase()) return false;
+    accessToken = "";
+    tokenExpiresAt = 0;
+    grantedScopes = new Set();
+    verifiedEmail = "";
+    calendarProblem = "";
+    clearSearchSession();
+    identity = next;
+    return true;
   }
 
   async function api(url, options, label) {
@@ -216,15 +251,22 @@
     try {
       response = await fetch(url, Object.assign({}, options || {}, { headers, signal: AbortSignal.timeout(20000) }));
     } catch (error) {
+      if (owner === verifiedEmail) {
+        calendarProblem = "network";
+        notifyAuthorizationChange();
+      }
       throw new Error("Google 連線中斷或逾時，請檢查網路後重試。");
     }
     if (owner !== verifiedEmail) throw new Error("Google 帳戶已變更，請重新查詢。");
     if (response.status === 401) {
-      accessToken = "";
-      tokenExpiresAt = 0;
+      invalidateCalendarToken(token);
       throw new Error("Google 授權已過期或撤銷（HTTP 401），請重新連結後重試。");
     }
     if (!response.ok) throw new Error(await apiErrorMessage(response, label || "Google API 要求失敗"));
+    if (calendarProblem === "network") {
+      calendarProblem = "";
+      notifyAuthorizationChange();
+    }
     if (response.status === 204) return null;
     return response.json();
   }
@@ -258,12 +300,16 @@
   }
 
   function searchAuthorizationState() {
+    const connected = hasCalendarSession();
     return {
       email: verifiedEmail,
-      connected: hasCalendarSession(),
+      connected,
       directory: Boolean(searchToken("directory")),
       contacts: Boolean(searchToken("contacts")),
-      calendar: Boolean(searchToken("calendar"))
+      calendar: Boolean(searchToken("calendar")),
+      canReadBusy: connected && (grantedScopes.has(CALENDAR_FREEBUSY_SCOPE) || grantedScopes.has(CALENDAR_READ_SCOPE)),
+      canSync: connected && grantedScopes.has(CALENDAR_WRITE_SCOPE),
+      problem: calendarProblem
     };
   }
 
@@ -330,7 +376,9 @@
       ...(body?.error?.details || []).map(item => item.reason)].join(" ");
     if (response.status === 401 || /ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(reasons) || /insufficient authentication scopes/i.test(message)) {
       peopleTokens.delete(source);
-      if (source !== "calendar") grantedScopes.delete(optionalScope(source));
+      if (source === "calendar" && response.status === 401) {
+        invalidateCalendarToken(token);
+      } else if (source !== "calendar") grantedScopes.delete(optionalScope(source));
       throw Object.assign(new Error(searchLabel(source) + "授權已失效或缺少所需權限，請重新授權。"), { blocked: true });
     }
     if (/SERVICE_DISABLED|accessNotConfigured/i.test(reasons) || /API has not been used|API is disabled/i.test(message)) {
@@ -637,15 +685,25 @@
 
   async function deleteManagedEvent(calendarId, eventId) {
     const token = await getToken();
-    const response = await fetch(
-      "https://www.googleapis.com/calendar/v3/calendars/" +
-        encodeURIComponent(calendarId) + "/events/" + encodeURIComponent(eventId),
-      {
-        method: "DELETE",
-        headers: { Authorization: "Bearer " + token },
-        signal: AbortSignal.timeout(20000)
+    let response;
+    try {
+      response = await fetch(
+        "https://www.googleapis.com/calendar/v3/calendars/" +
+          encodeURIComponent(calendarId) + "/events/" + encodeURIComponent(eventId),
+        {
+          method: "DELETE",
+          headers: { Authorization: "Bearer " + token },
+          signal: AbortSignal.timeout(20000)
+        }
+      );
+    } catch (error) {
+      if (accessToken === token) {
+        calendarProblem = "network";
+        notifyAuthorizationChange();
       }
-    );
+      throw error;
+    }
+    if (response.status === 401) invalidateCalendarToken(token);
     if (response.ok || response.status === 404 || response.status === 410) return;
     throw new Error(await apiErrorMessage(response, "移除客製曆課表事件失敗"));
   }
@@ -839,6 +897,7 @@
     connect,
     disconnect,
     getProfile,
+    refreshRememberedProfile,
     isConnected,
     ensureCourseCalendar,
     syncCourses,

@@ -6,11 +6,11 @@
     <meta name="theme-color" content="#f5f6f2">
     <meta name="description" content="把 OneCampus 課表、Google 日曆與同學共同空檔放在同一個工作區。">
     <title>客製曆｜課表與共同空檔</title>
-    <link rel="stylesheet" href="./styles.css?v=20261220-2">
+    <link rel="stylesheet" href="./styles.css?v=20261220-3">
     <script src="./config.js" defer></script>
-    <script src="./google-calendar.js?v=20261220-2" defer></script>
-    <script src="./onecampus.js?v=20261220-2" defer></script>
-    <script src="./app.js?v=20261220-2" defer></script>
+    <script src="./google-calendar.js?v=20261220-3" defer></script>
+    <script src="./onecampus.js?v=20261220-3" defer></script>
+    <script src="./app.js?v=20261220-3" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -20,9 +20,9 @@
           <span class="brand-name">客製曆<small>CUSTOM CAL</small></span>
         </a>
 
-        <div class="workspace-switcher">
-          <span class="workspace-avatar">數</span>
-          <span><strong>我的課表</strong><small>個人工作區</small></span>
+        <div class="personal-profile" aria-label="目前使用者">
+          <span class="profile-avatar"><span id="profileInitial">訪</span><img id="profilePhoto" alt="" hidden referrerpolicy="no-referrer"></span>
+          <span class="profile-copy"><strong id="profileName">訪客</strong><small id="profileOrganization">尚未連結帳戶</small></span>
         </div>
 
         <nav class="main-nav" aria-label="主要功能">
@@ -40,13 +40,9 @@
           </button>
         </nav>
 
-        <section class="sidebar-status" aria-labelledby="sidebarStatusTitle">
-          <div class="sidebar-status-heading">
-            <span class="status-dot" id="sidebarGoogleDot"></span>
-            <strong id="sidebarStatusTitle">Google 尚未連線</strong>
-          </div>
-          <p id="sidebarStatusText">連結後即可讀取忙碌時段並同步課表。</p>
-          <button class="text-button" type="button" data-open-view="connections">查看連線設定 <span aria-hidden="true">→</span></button>
+        <section class="service-status-list" aria-label="服務連線狀態">
+          <button class="service-status" type="button" id="googleStatusLink"><span class="status-dot" id="sidebarGoogleDot" aria-hidden="true"></span><span>Google 日曆</span><small id="sidebarGoogleState">尚未連結</small></button>
+          <button class="service-status" type="button" id="campusStatusLink"><span class="status-dot" id="sidebarCampusDot" aria-hidden="true"></span><span>OneCampus</span><small id="sidebarCampusState">未確認</small></button>
         </section>
 
         <div class="sidebar-footer">
@@ -67,13 +63,9 @@
             <span id="topbarViewName">課表總覽</span>
           </div>
           <div class="topbar-actions">
-            <span class="build-version" id="siteBuildVersion">網站版 2026.12.20.2</span>
+            <span class="build-version" id="siteBuildVersion">網站版 2026.12.20.3</span>
             <button class="button button-secondary" id="setupHelpBtn" type="button">使用指南</button>
             <span class="today-label" id="todayLabel"></span>
-            <button class="button button-google" id="connectGoogleTop" type="button">
-              <span class="google-mark" aria-hidden="true">G</span>
-              <span id="googleButtonLabel">連結 Google</span>
-            </button>
           </div>
         </header>
 
@@ -292,7 +284,9 @@
                   <button class="button button-secondary" type="button" id="settingsOpenCampusBtn">開啟 OneCampus</button>
                 </div>
                 <p class="setup-note" id="extensionVersion">ZIP 版本資訊讀取中…</p>
-                <p class="field-hint">網站無法可靠偵測已安裝版本，請在 Chrome 擴充功能管理頁確認。</p>
+                <div class="setup-note" id="campusCommunicationDetail" role="status">尚未確認小工具是否可通訊。</div>
+                <p class="field-hint">小工具通訊與 OneCampus 登入是不同狀態。登入請在 OneCampus 確認，匯入紀錄見下方。</p>
+                <button class="button button-secondary" type="button" id="checkCampusStatusBtn">檢查小工具通訊</button>
                 <div class="setup-note" id="campusSetupNote">目前等待 OneCampus 小工具傳送課表。</div>
                 <p class="setup-note" id="importDiagnostic" role="status">匯入診斷：尚未收到課表資料。</p>
               </section>
@@ -315,6 +309,11 @@
                   <button class="button button-secondary" type="button" id="disconnectGoogleBtn" hidden>中斷連線</button>
                 </div>
                 <div class="setup-note" id="googleSetupNote">尚未連線。Google OAuth Client ID 需由網站管理者設定。</div>
+                <div class="permission-detail" id="googlePermissionDetail"></div>
+                <div class="settings-actions">
+                  <button class="button button-secondary" type="button" id="settingsDirectoryAuthBtn">授權學校目錄</button>
+                  <button class="button button-secondary" type="button" id="settingsContactsAuthBtn">授權個人聯絡人</button>
+                </div>
               </section>
             </div>
 
@@ -356,7 +355,7 @@
             <ol class="install-steps">
               <li><strong>下載 ZIP。</strong> <a href="./downloads/onecampus-extension.zip" download>下載 OneCampus 小工具</a>。</li>
               <li><strong>解壓縮。</strong>在下載資料夾找到 ZIP，選擇解壓縮到固定資料夾。</li>
-              <li><strong>開啟管理頁。</strong>在 Chrome 網址列輸入 <code>chrome://extensions</code> 並按 Enter。</li>
+              <li><strong>開啟管理頁。</strong>在 Chrome 網址列輸入 <code>chrome://extensions/</code> 並按 Enter。<button class="text-button" type="button" id="helpCopyExtensions">複製網址</button></li>
               <li><strong>啟用開發人員模式。</strong>開啟管理頁右上角的開關。</li>
               <li><strong>載入未封裝項目。</strong>按管理頁上方的同名按鈕。</li>
               <li><strong>選擇資料夾。</strong>選取解壓縮後直接包含 <code>manifest.json</code> 的那一層資料夾。</li>
@@ -367,14 +366,69 @@
           </dialog>
 
           <dialog class="help-dialog first-visit-dialog" id="firstVisitDialog" aria-labelledby="firstVisitTitle">
-            <p class="eyebrow">歡迎使用客製曆</p>
-            <h2 id="firstVisitTitle">你今天想做什麼？</h2>
-            <p class="dialog-intro">客製曆讓你整理學校課表、查看 Google 忙碌時段，並找出和同學都方便的時間。依你的需求選擇功能即可。</p>
-            <div class="guide-options">
-              <section><h3>找同學的共同空檔</h3><p>連結學校 Google 帳戶，再授權學校目錄，即可輸入姓名搜尋。也可以直接輸入完整信箱；對方需要分享忙碌／有空權限。</p><button class="button button-primary" type="button" id="firstVisitAvailability">前往共同空檔</button></section>
-              <section><h3>匯入我的 OneCampus 課表</h3><p>使用電腦版 Chrome 安裝小工具，登入 OneCampus 後讀取課表並確認匯入，小工具會自動開啟客製曆。若日後要同步到 Google，再連結 Google 帳戶。</p><button class="button button-secondary" type="button" id="firstVisitConnections">查看安裝步驟</button></section>
+            <header class="guide-header">
+              <div><p class="eyebrow">客製曆使用指南</p><h2 id="firstVisitTitle" tabindex="-1">把課表和空檔放在一起</h2></div>
+              <button class="guide-close" id="firstVisitClose" type="button" aria-label="關閉使用指南">×</button>
+            </header>
+            <div class="guide-progress"><span id="guideProgressText">步驟 1 / 5</span><progress id="guideProgress" max="5" value="1" aria-label="教學進度"></progress></div>
+            <div class="guide-body" id="guideBody" tabindex="0">
+              <section class="guide-step" id="guideStep0">
+                <p class="dialog-intro">在同一個地方整理學校課表，找到與同學都方便的時間。</p>
+                <div class="guide-features">
+                  <div><span aria-hidden="true">▦</span><div><strong>匯入學校課表</strong><p>自動讀取 OneCampus 整學期課程。</p></div></div>
+                  <div><span aria-hidden="true">G</span><div><strong>同步 Google 日曆</strong><p>將課程加入客製曆專屬日曆。</p></div></div>
+                  <div><span aria-hidden="true">◎</span><div><strong>搜尋同學</strong><p>授權學校目錄後，可直接輸入姓名。</p></div></div>
+                  <div><span aria-hidden="true">◷</span><div><strong>查詢共同空檔</strong><p>比較已分享的忙碌時間。</p></div></div>
+                </div>
+                <p class="field-hint">依需求設定即可，每個步驟都可以稍後完成。</p>
+              </section>
+              <section class="guide-step" id="guideStep1" hidden>
+                <p>連結學校 Google 帳戶，查看自己的忙碌時間、同步專屬課表日曆，以及查詢同學已分享的時間。</p>
+                <div class="guide-action-card"><strong>Google 日曆</strong><span id="guideGoogleState" role="status">尚未連結</span><button class="button button-primary" id="guideConnectGoogle" type="button">連結 Google 帳戶</button></div>
+                <div class="guide-action-card"><strong>學校目錄（姓名搜尋）</strong><span id="guideDirectoryState">尚未授權</span><button class="button button-secondary" id="guideDirectoryAuth" type="button">授權學校目錄</button></div>
+                <div class="guide-action-card"><strong>個人聯絡人（選用）</strong><span id="guideContactsState">尚未授權</span><button class="button button-secondary" id="guideContactsAuth" type="button">授權個人聯絡人</button></div>
+                <p class="field-hint">若只想查看學校課表，可直接略過。姓名搜尋需學校允許的目錄權限。</p>
+              </section>
+              <section class="guide-step" id="guideStep2" hidden>
+                <p>在電腦版 Chrome 安裝小工具即可讀取整學期課表。</p>
+                <a class="button button-primary" href="./downloads/onecampus-extension.zip" download>下載 OneCampus 小工具 ZIP</a>
+                <ol class="guide-install-list">
+                  <li><span class="guide-mini" aria-hidden="true">ZIP → 資料夾</span><div><strong>1–3. 下載、找到 ZIP 並解壓縮</strong><p>將解壓縮的資料夾保留在電腦中。</p></div></li>
+                  <li><span class="guide-mini" aria-hidden="true">chrome://<br>extensions/</span><div><strong>4. 開啟 Chrome 擴充功能管理頁</strong><p>複製網址，貼到 Chrome 網址列並按 Enter。</p><button class="button button-secondary" id="guideCopyExtensions" type="button">複製管理頁網址</button><small id="guideCopyFeedback" role="status"></small></div></li>
+                  <li><span class="guide-mini" aria-hidden="true">開發人員模式 <b>●</b></span><div><strong>5–6. 啟用開發人員模式</strong><p>開啟右上角開關，再按「載入未封裝項目」。</p></div></li>
+                  <li><span class="guide-mini" aria-hidden="true">▤ manifest.json</span><div><strong>7–8. 選擇資料夾</strong><p>選取直接包含 manifest.json 的那層資料夾，然後在 Chrome 工具列的擴充功能選單找到同步助手。</p></div></li>
+                </ol>
+                <p class="guide-live" id="guideCampusState" role="status">小工具通訊未確認</p>
+                <button class="button button-secondary" id="guideCheckCampus" type="button">檢查小工具通訊</button>
+                <p class="field-hint">安裝後如仍未確認，請重新整理客製曆，指南會保留步驟。手機、其他瀏覽器或學校管理裝置可能不支援安裝，可略過。</p>
+              </section>
+              <section class="guide-step" id="guideStep3" hidden>
+                <a class="button button-primary" href="https://app.1campus.net/" target="_blank" rel="noopener noreferrer">開啟 OneCampus ↗</a>
+                <ol class="guide-sequence">
+                  <li>登入 OneCampus，進入 TSCHOOLKit 課表頁面。</li>
+                  <li>開啟「客製曆 OneCampus 同步助手」，按「讀取整學期課表」。</li>
+                  <li>等待讀取完成，確認預覽後按「匯入客製曆」。若 Chrome 提示，允許存取客製曆。</li>
+                  <li>回到客製曆查看已保存課表，需要時再同步 Google 日曆。</li>
+                </ol>
+                <p class="guide-live" id="guideImportState" role="status">尚未匯入課表</p>
+                <button class="button button-secondary" id="guideSyncCalendar" type="button">同步課表至 Google 日曆</button>
+                <p class="field-hint" id="guideSyncNote">匯入有效課表並連結 Google 後即可選擇同步。</p>
+              </section>
+              <section class="guide-step" id="guideStep4" hidden>
+                <div class="guide-features">
+                  <div><span aria-hidden="true">▦</span><div><strong>課表總覽</strong><p>切換週次、查看課程及同步 Google。</p></div></div>
+                  <div><span aria-hidden="true">◷</span><div><strong>共同空檔</strong><p>搜尋同學、選擇成員與時長，查詢共同時間。</p></div></div>
+                  <div><span aria-hidden="true">⌘</span><div><strong>連線設定</strong><p>管理授權、小工具、備份與同步記錄。</p></div></div>
+                  <div><span aria-hidden="true">●</span><div><strong>個人資訊與連線狀態</strong><p>側邊欄顯示帳戶及服務狀態，點擊服務可前往設定。</p></div></div>
+                </div>
+                <div class="guide-shortcuts"><button class="button button-secondary" id="firstVisitAvailability" type="button">前往共同空檔</button><button class="button button-secondary" id="firstVisitConnections" type="button">前往連線設定</button></div>
+              </section>
+              <p class="guide-feedback" id="guideFeedback" role="status"></p>
             </div>
-            <div class="dialog-actions"><button class="button button-secondary" id="firstVisitDone" type="button">稍後再說</button></div>
+            <footer class="guide-footer">
+              <label class="guide-dismiss"><input type="checkbox" id="guideDontShow"> 下次不再自動顯示</label>
+              <div class="guide-navigation"><button class="text-button" id="guideSkip" type="button">略過教學</button><button class="text-button" id="guideSkipStep" type="button" hidden>稍後完成</button><button class="button button-secondary" id="guideBack" type="button" disabled>上一步</button><button class="button button-primary" id="firstVisitDone" type="button">下一步</button></div>
+            </footer>
           </dialog>
 
           <div class="toast" id="toast" role="status" aria-live="polite"></div>

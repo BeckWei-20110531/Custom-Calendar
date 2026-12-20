@@ -404,6 +404,7 @@ h1 {
 .privacy-note p { margin: 0; font-size: 8px; line-height: 1.7; }
 
 .availability-layout { display: grid; grid-template-columns: minmax(290px, 0.85fr) minmax(0, 1.15fr); gap: 16px; align-items: stretch; }
+.build-version { color: #66776c; font-size: 11px; white-space: nowrap; }
 .find-panel, .slots-panel { min-width: 0; min-height: 0; padding: 0 20px 20px; }
 .slots-panel { display: flex; flex-direction: column; }
 .find-panel .panel-heading, .slots-panel .panel-heading { margin: 0 -20px 18px; padding: 20px; border-bottom: 1px solid var(--line); }

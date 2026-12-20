@@ -6,11 +6,11 @@
     <meta name="theme-color" content="#f5f6f2">
     <meta name="description" content="把 OneCampus 課表、Google 日曆與同學共同空檔放在同一個工作區。">
     <title>客製曆｜課表與共同空檔</title>
-    <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="./styles.css?v=20261220-2">
     <script src="./config.js" defer></script>
-    <script src="./google-calendar.js" defer></script>
-    <script src="./onecampus.js" defer></script>
-    <script src="./app.js" defer></script>
+    <script src="./google-calendar.js?v=20261220-2" defer></script>
+    <script src="./onecampus.js?v=20261220-2" defer></script>
+    <script src="./app.js?v=20261220-2" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -67,6 +67,7 @@
             <span id="topbarViewName">課表總覽</span>
           </div>
           <div class="topbar-actions">
+            <span class="build-version" id="siteBuildVersion">網站版 2026.12.20.2</span>
             <button class="button button-secondary" id="setupHelpBtn" type="button">使用指南</button>
             <span class="today-label" id="todayLabel"></span>
             <button class="button button-google" id="connectGoogleTop" type="button">
@@ -95,13 +96,6 @@
               <p><strong>課表尚未匯入。</strong>請在已登入的 OneCampus 課表頁開啟小工具並按「讀取整學期課表」。</p>
               <button class="notice-close" id="dismissNotice" type="button" aria-label="關閉提示">×</button>
             </div>
-
-            <details class="panel overlap-review" id="overlapReview" hidden open>
-              <summary id="overlapSummary">重疊課程</summary>
-              <p>有效課程已保留。請核對重疊的兩堂課是否都應出現在課表中；如有替代或取消，請以 OneCampus 的實際異動為準。已匯入課程可手動新增或更新至 Google；確認重疊與完整學期證據只影響依缺漏刪除舊事件。</p>
-              <ul id="overlapEntries" class="overlap-entries"></ul>
-              <button class="button button-secondary" type="button" id="confirmAllOverlaps">確認所有列出的重疊皆有效</button>
-            </details>
 
             <div class="summary-grid" aria-label="本週課表摘要">
               <article class="summary-card">

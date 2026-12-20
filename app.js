@@ -264,9 +264,7 @@
     for (const exception of (snapshot.exceptions || [])) {
       if (exception.date === dateString && exception.replacement) courses.push(exception.replacement);
     }
-    return courses.sort(function (left, right) {
-      return left.start.localeCompare(right.start);
-    });
+    return window.OneCampusData.mergeConsecutiveCourses(courses).map(group => group.course);
   }
 
   function currentWeekRangeLabel(dates) {
@@ -289,7 +287,6 @@
     const now = new Date();
     const today = taipeiDateString(now);
     const currentMinute = clockMinutesInTaipei(now);
-    const overlapReview = window.OneCampusData.getOverlapReview(snapshot);
     const starts = scheduledCourses.map(function (course) { return clockMinutes(course.start); });
     const ends = scheduledCourses.map(function (course) { return clockMinutes(course.end); });
     for (const dateString of dates) {
@@ -313,7 +310,7 @@
           '<strong>' + dateString.slice(8, 10) + '</strong></div>';
       }).join("") +
       '</div><div class="calendar-body" style="--track-height:' + ((visibleEndHour - visibleStartHour) * HOUR_HEIGHT) + 'px">' + renderTimeAxis() +
-      dates.map(date => renderDayTrack(date, coursesByDate[date], date === today ? currentMinute : -1, overlapReview)).join("") + '</div>';
+      dates.map(date => renderDayTrack(date, coursesByDate[date], date === today ? currentMinute : -1)).join("") + '</div>';
 
     const count = scheduledCourses.length;
     const busyLoaded = dates.every(function (dateString) {
@@ -338,7 +335,7 @@
     return '<div class="time-axis" style="height:var(--track-height)">' + labels.join("") + '</div>';
   }
 
-  function renderDayTrack(dateString, courses, currentMinute, overlapReview) {
+  function renderDayTrack(dateString, courses, currentMinute) {
     const busyEvents = (googleBusyByDate[dateString] || []).map(function (busy) {
       const top = ((busy.start - visibleStartHour * 60) / 60) * HOUR_HEIGHT + 1;
       const height = Math.max(6, ((busy.end - busy.start) / 60) * HOUR_HEIGHT - 2);
@@ -364,10 +361,6 @@
       placements.push({ lane: position });
     });
     finishGroup(courses.length);
-    const todaysKeys = new Set(courses.map(course => course.key));
-    const todaysConflicts = overlapReview.filter(conflict =>
-      (conflict.occurrence === dateString || conflict.occurrence === "weekday-" + weekdayNumber(dateString)) &&
-      conflict.courses.every(course => todaysKeys.has(course.key)));
     const events = courses.map(function (course, index) {
       const start = clockMinutes(course.start);
       const end = clockMinutes(course.end);
@@ -380,11 +373,9 @@
       const time = '<small class="event-time">' + escapeHTML(course.start) + '–' + escapeHTML(course.end) + '</small>';
       const { lane, width } = placements[index];
       const horizontal = width < 100 ? ';left:' + (lane * width) + '%;width:calc(' + width + '% - 2px);right:auto' : "";
-      const pending = todaysConflicts.some(conflict => !conflict.confirmed && conflict.courses.some(item => item.key === course.key));
-      const overlapLabel = pending ? " · 重疊待確認" : "";
-      return '<article class="course-event' + (course.date ? " one-off" : "") + (pending ? " conflict-event" : "") +
+      return '<article class="course-event' + (course.date ? " one-off" : "") +
         '" tabindex="0" style="top:' + top + 'px;height:' + height + 'px' + horizontal + '" title="' +
-        escapeHTML(course.title + " " + course.start + "–" + course.end + (course.location ? " · " + course.location : "") + overlapLabel) + '">' +
+        escapeHTML(course.title + " " + course.start + "–" + course.end + (course.location ? " · " + course.location : "")) + '">' +
         '<strong>' + escapeHTML(course.title) + '</strong>' + location + time + '</article>';
     }).join("");
     const nowLine = currentMinute >= visibleStartHour * 60 && currentMinute < visibleEndHour * 60
@@ -417,7 +408,7 @@
       catch (error) { syncIssue = error.message || "課程資料無效，請重新匯入。"; }
     }
     const receipt = lastImportFailure || importReceipts[0];
-    const coverageLabel = pendingOverlaps ? "重疊待確認" : hasCompleteCoverage ? "整學期完整" : snapshot.oneCampusTerm ? "學期資料待驗證" : "單週／部分資料";
+    const coverageLabel = hasCompleteCoverage ? "整學期完整" : snapshot.oneCampusTerm ? "學期資料待驗證" : "單週／部分資料";
 
     elements.googleButtonLabel.textContent = remembered ? "重新授權" : "連結 Google";
     elements.summaryGoogleState.textContent = connected ? "已連結" : remembered ? "待授權" : "未連線";
@@ -451,7 +442,7 @@
         ? "最近匯入 " + receipt.importId + " · 收到 " + receipt.received + " 筆 · 保存 " + receipt.saved +
           " 筆 · " + (receipt.error ? (receipt.phase || "驗證") + "失敗：" + receipt.error : "欄位驗證通過；學期讀取：" + (receipt.weeksRead ?? "未提供") + " 週") +
           (receipt.deduplicated ? " · 完全重複 " + receipt.deduplicated + " 筆已合併" : "") +
-          (pendingOverlaps ? " · " + pendingOverlaps + " 組重疊待確認" : "") +
+          (pendingOverlaps ? " · " + pendingOverlaps + " 組重疊已自動並排" : "") +
           " · Google 本次匯入未自動同步；可手動新增／更新" + (hasCompleteCoverage ? "，完整資料可清理本站管理的舊事件" : "，不依缺漏刪除事件")
         : "匯入診斷：尚未收到課表資料。";
     }
@@ -468,7 +459,7 @@
       : !connected ? "連結 Google 後即可同步已匯入課程。"
       : !hasCompleteCoverage
         ? "可新增及更新已匯入課程；學期完整性待驗證時，不會依缺漏刪除既有事件。" +
-          (pendingOverlaps ? " 另有 " + pendingOverlaps + " 組重疊待確認，請核對課表。" : "")
+          (pendingOverlaps ? " 另有 " + pendingOverlaps + " 組不同課程重疊，已保留並排。" : "")
         : "只管理客製曆建立並標記的課表事件。";
 
     elements.summarySource.textContent = imported
@@ -487,9 +478,7 @@
       elements.demoBadge.hidden = false;
       elements.demoBadge.textContent = "資料待驗證";
       elements.sourceNotice.hidden = false;
-      elements.sourceNoticeText.textContent = pendingOverlaps
-        ? "已保留匯入課程，有 " + pendingOverlaps + " 組重疊待確認。可手動新增及更新 Google 事件；確認前不依缺漏刪除。請查看下方清單。"
-        : snapshot.oneCampusTerm
+      elements.sourceNoticeText.textContent = snapshot.oneCampusTerm
         ? "已匯入 OneCampus 課表，可切換週次查看。可手動同步已保存課程；完整性待驗證時不依缺漏刪除 Google 事件。"
         : "目前是單週或部分課程資料。其他既有週次已保留；可手動新增及更新，未確認缺漏不會用於刪除。";
     } else if (hasWeeklyCourses && !hasTermRange) {
@@ -503,38 +492,6 @@
       elements.sourceNoticeText.textContent = "";
     }
     if (noticeDismissed) elements.sourceNotice.hidden = true;
-    renderOverlapReview();
-  }
-
-  function renderOverlapReview() {
-    const conflicts = window.OneCampusData.getOverlapReview(snapshot);
-    const panel = document.getElementById("overlapReview");
-    if (!panel) return;
-    panel.hidden = !conflicts.length;
-    if (!conflicts.length) return;
-    const pending = conflicts.filter(conflict => !conflict.confirmed);
-    document.getElementById("overlapSummary").textContent = "重疊課程 · " + pending.length + " 組待確認／" + conflicts.length + " 組";
-    document.getElementById("confirmAllOverlaps").hidden = !pending.length;
-    document.getElementById("overlapEntries").innerHTML = conflicts.map(function (conflict) {
-      const occurrence = conflict.occurrence.startsWith("weekday-")
-        ? "每週星期" + DAY_NAMES[Number(conflict.occurrence.slice(8)) - 1] : conflict.occurrence;
-      return "<li><strong>" + escapeHTML(occurrence) + "</strong><span>" + conflict.courses.map(course =>
-        escapeHTML(course.title + "（" + course.start + "–" + course.end + "）")).join("　與　") +
-        "</span><small>來源識別碼：" + conflict.courses.map(course => escapeHTML(course.sourceId || "未提供")).join(" ／ ") +
-        "</small><small>" + (conflict.confirmed ? "已由使用者確認兩堂皆有效" : escapeHTML(conflict.reason + " 若兩堂都應保留，可確認此組。")) + "</small>" +
-        (conflict.confirmed ? "" : '<button class="button button-secondary" type="button" data-confirm-overlap="' +
-          escapeHTML(conflict.id) + '">確認此組皆有效</button>') + "</li>";
-    }).join("");
-  }
-
-  function confirmOverlaps(ids) {
-    if (working) return;
-    refreshStoredSchedule();
-    const before = snapshot;
-    snapshot = window.OneCampusData.reviewOverlaps({ ...snapshot }, ids);
-    if (!persistState().ok) { snapshot = before; return; }
-    renderAll();
-    showToast(hasVerifiedTermCoverage(snapshot) ? "已記錄重疊確認，可手動同步課表。" : "已記錄重疊確認。可手動新增及更新課程；完整性仍待獨立驗證。");
   }
 
   function relativeTime(value) {
@@ -574,7 +531,7 @@
       label: "OneCampus → 客製曆",
       result: "收到 " + receipt.received + " · 保存 " + receipt.saved +
         (receipt.deduplicated ? " · 合併重複 " + receipt.deduplicated : "") +
-        (receipt.pendingOverlaps ? " · 重疊待確認 " + receipt.pendingOverlaps : "") +
+        (receipt.pendingOverlaps ? " · 重疊並排 " + receipt.pendingOverlaps : "") +
         (receipt.failed > (receipt.deduplicated || 0) ? " · 未保存 " + (receipt.failed - (receipt.deduplicated || 0)) : "") + (receipt.error ? " · " + receipt.error : ""),
       failed: Boolean(receipt.error || receipt.failed > (receipt.deduplicated || 0)),
       at: receipt.savedAt
@@ -669,7 +626,6 @@
       showToast("請先重新連結 Google 帳戶。", true);
       return;
     }
-    if (!window.confirm("確認將此裝置已匯入的課程同步至 " + profile.email + " 的客製曆專屬日曆？")) return;
     setWorking(true, "sync");
     try {
       const result = await window.SyncHubGoogle.syncCourses(snapshot);
@@ -1563,7 +1519,7 @@
       renderAll();
       showToast("已由 OneCampus 同步助手保存 " + normalized.courses.length + " 筆課程。" +
         (normalized.duplicatesRemoved ? " 已合併 " + normalized.duplicatesRemoved + " 筆完全重複資料。" : "") +
-        (pendingOverlaps ? " 有 " + pendingOverlaps + " 組重疊待確認。" : ""));
+        (pendingOverlaps ? " 有 " + pendingOverlaps + " 組不同課程重疊，已並排保留。" : ""));
     } catch (error) {
       if (phase === "畫面更新" && detail.result) {
         detail.result.displayWarning = "資料已保存，但畫面更新失敗，請重新整理。";
@@ -1583,7 +1539,7 @@
   function importReviewMessage(duplicates, pending) {
     const messages = [];
     if (duplicates) messages.push("已合併 " + duplicates + " 筆完全重複課程。");
-    if (pending) messages.push("有 " + pending + " 組重疊已保留，請到客製曆的「重疊課程」清單確認。");
+    if (pending) messages.push("有 " + pending + " 組不同課程重疊，已保留並排顯示。");
     return messages.join(" ");
   }
 
@@ -1597,16 +1553,6 @@
   }
 
   function bindEvents() {
-    document.getElementById("overlapEntries").addEventListener("click", function (event) {
-      const button = event.target.closest("[data-confirm-overlap]");
-      if (button) confirmOverlaps([button.dataset.confirmOverlap]);
-    });
-    document.getElementById("confirmAllOverlaps").addEventListener("click", function () {
-      const pending = window.OneCampusData.getOverlapReview(snapshot).filter(conflict => !conflict.confirmed);
-      if (pending.length && window.confirm("確認已逐一檢視這 " + pending.length + " 組重疊，且每組兩堂課均應保留？")) {
-        confirmOverlaps(pending.map(conflict => conflict.id));
-      }
-    });
     for (const button of document.querySelectorAll(".nav-item")) {
       button.addEventListener("click", function () { setActiveView(button.dataset.view); });
     }

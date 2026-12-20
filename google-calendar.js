@@ -572,53 +572,6 @@
     return body;
   }
 
-  function clockMinutes(clock) {
-    const [hour, minute] = clock.split(":").map(Number);
-    return hour * 60 + minute;
-  }
-
-  function consecutiveIdentity(course) {
-    if (!course.date || !course.sourceId) return null;
-    const schoolSlot = /^tschool:(.+):([1-8])$/.exec(course.sourceId);
-    return schoolSlot
-      ? { source: "tschool:" + schoolSlot[1], slot: Number(schoolSlot[2]) }
-      : { source: course.sourceId, slot: null };
-  }
-
-  function mergedCourseGroups(courses) {
-    const buckets = new Map();
-    const groups = [];
-    for (const course of courses) {
-      const identity = consecutiveIdentity(course);
-      if (!identity) {
-        groups.push([course]);
-        continue;
-      }
-      const key = JSON.stringify([course.date, identity.source, course.title, course.location || "", course.teacher || ""]);
-      if (!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push({ course, identity });
-    }
-    for (const bucket of buckets.values()) {
-      bucket.sort((left, right) => left.course.start.localeCompare(right.course.start));
-      let current = [];
-      let last = null;
-      for (const entry of bucket) {
-        const gap = last ? clockMinutes(entry.course.start) - clockMinutes(last.course.end) : -1;
-        const nextSlot = last && (last.identity.slot === null
-          ? entry.identity.slot === null
-          : entry.identity.slot === last.identity.slot + 1);
-        if (!last || gap < 0 || gap > 30 || !nextSlot) {
-          if (current.length) groups.push(current);
-          current = [];
-        }
-        current.push(entry.course);
-        last = entry;
-      }
-      if (current.length) groups.push(current);
-    }
-    return groups;
-  }
-
   async function listManagedEvents(calendarId) {
     const events = [];
     let pageToken = "";
@@ -703,8 +656,7 @@
 
     const desired = new Map();
     const mergedMembers = new Map();
-    for (const members of mergedCourseGroups(snapshot.courses)) {
-      const course = members.length === 1 ? members[0] : { ...members[0], end: members[members.length - 1].end };
+    for (const { course, members } of window.OneCampusData.mergeConsecutiveCourses(snapshot.courses)) {
       const body = eventBody(course, snapshot);
       if (!body) continue;
       desired.set(course.key, body);

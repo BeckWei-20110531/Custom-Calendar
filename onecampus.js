@@ -199,6 +199,43 @@
       conflict.occurrence + "：" + conflict.courses.map(course => course.title).join("、"));
   }
 
+  function mergeConsecutiveCourses(courses) {
+    const buckets = new Map();
+    for (const course of courses) {
+      const day = course.date || ("weekday-" + course.weekday);
+      const key = JSON.stringify([day, course.title, course.location || "", course.teacher || ""]);
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(course);
+    }
+    const groups = [];
+    const minutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+    const slot = course => {
+      const match = /:([1-8])$/.exec(course.sourceId || "");
+      return match ? Number(match[1]) : null;
+    };
+    for (const bucket of buckets.values()) {
+      bucket.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+      let members = [];
+      for (const course of bucket) {
+        const previous = members[members.length - 1];
+        const gap = previous ? minutes(course.start) - minutes(previous.end) : -1;
+        const previousSlot = previous && slot(previous);
+        const nextSlot = slot(course);
+        // Accept touching periods and ordinary short school breaks. A supplied
+        // period number, when present on both rows, must also advance by one.
+        const adjacent = previous && gap >= 0 && gap <= 20 &&
+          (previousSlot === null || nextSlot === null || nextSlot === previousSlot + 1);
+        if (!adjacent && members.length) {
+          groups.push({ course: { ...members[0], end: members[members.length - 1].end }, members });
+          members = [];
+        }
+        members.push(course);
+      }
+      if (members.length) groups.push({ course: { ...members[0], end: members[members.length - 1].end }, members });
+    }
+    return groups.sort((a, b) => a.course.start.localeCompare(b.course.start) || a.course.title.localeCompare(b.course.title));
+  }
+
   function getOverlapReview(snapshot) {
     const courses = Array.isArray(snapshot?.courses) ? snapshot.courses : [];
     const exceptions = Array.isArray(snapshot?.exceptions) ? snapshot.exceptions : [];
@@ -239,21 +276,13 @@
     const conflicts = getOverlapReview(snapshot);
     const selected = new Set(confirmedIds);
     snapshot.confirmedOverlaps = conflicts.filter(conflict => conflict.confirmed || selected.has(conflict.id)).map(conflict => conflict.id);
-    const pending = conflicts.some(conflict => !snapshot.confirmedOverlaps.includes(conflict.id));
     const evidence = snapshot.completeSnapshot === true ? snapshot.completeness : snapshot.coverageEvidence;
     if (verifiedCoverage(evidence, snapshot.termStart, snapshot.termEnd) &&
         (!evidence.termStart || evidence.termStart === snapshot.termStart) &&
         (!evidence.termEnd || evidence.termEnd === snapshot.termEnd)) {
-      // Keep independently verified week evidence separate while overlap confirmation is pending.
-      if (pending) {
-        snapshot.coverageEvidence = evidence;
-        snapshot.completeness = { ...evidence, status: "partial-term", integrity: false, coverageVerified: false };
-        snapshot.completeSnapshot = false;
-      } else if (snapshot.completeSnapshot === true || conflicts.some(conflict => selected.has(conflict.id))) {
-        snapshot.completeness = evidence;
-        snapshot.completeSnapshot = true;
-        delete snapshot.coverageEvidence;
-      }
+      snapshot.completeness = evidence;
+      snapshot.completeSnapshot = true;
+      delete snapshot.coverageEvidence;
     } else {
       snapshot.completeSnapshot = false;
       delete snapshot.coverageEvidence;
@@ -357,12 +386,11 @@
   }
 
   function hasVerifiedTermCoverage(snapshot) {
-    const coverage = snapshot?.completeness;
-    return Boolean(snapshot && snapshot.completeSnapshot === true &&
+    const coverage = snapshot?.coverageEvidence || snapshot?.completeness;
+    return Boolean(snapshot && (snapshot.completeSnapshot === true || snapshot.coverageEvidence) &&
       (!coverage?.termStart || coverage.termStart === snapshot.termStart) &&
       (!coverage?.termEnd || coverage.termEnd === snapshot.termEnd) &&
-      verifiedCoverage(coverage, snapshot.termStart, snapshot.termEnd) &&
-      getOverlapReview(snapshot).every(conflict => conflict.confirmed));
+      verifiedCoverage(coverage, snapshot.termStart, snapshot.termEnd));
   }
 
   function validateSyncableSnapshot(snapshot) {
@@ -395,6 +423,7 @@
   window.OneCampusData = {
     normalizeSnapshot,
     detectOverlaps,
+    mergeConsecutiveCourses,
     getOverlapReview,
     reviewOverlaps,
     validDate,

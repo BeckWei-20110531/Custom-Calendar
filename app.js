@@ -411,6 +411,11 @@
     const hasTermRange = Boolean(snapshot.termStart && snapshot.termEnd);
     const hasCompleteCoverage = hasVerifiedTermCoverage(snapshot);
     const pendingOverlaps = window.OneCampusData.getOverlapReview(snapshot).filter(conflict => !conflict.confirmed).length;
+    let syncIssue = "";
+    if (imported) {
+      try { window.OneCampusData.validateSyncableSnapshot(snapshot); }
+      catch (error) { syncIssue = error.message || "課程資料無效，請重新匯入。"; }
+    }
     const receipt = lastImportFailure || importReceipts[0];
     const coverageLabel = pendingOverlaps ? "重疊待確認" : hasCompleteCoverage ? "整學期完整" : snapshot.oneCampusTerm ? "學期資料待驗證" : "單週／部分資料";
 
@@ -447,25 +452,24 @@
           " 筆 · " + (receipt.error ? (receipt.phase || "驗證") + "失敗：" + receipt.error : "欄位驗證通過；學期讀取：" + (receipt.weeksRead ?? "未提供") + " 週") +
           (receipt.deduplicated ? " · 完全重複 " + receipt.deduplicated + " 筆已合併" : "") +
           (pendingOverlaps ? " · " + pendingOverlaps + " 組重疊待確認" : "") +
-          " · Google 本次匯入未執行同步" + (hasCompleteCoverage ? "，可手動同步" : "（完整性待驗證）")
+          " · Google 本次匯入未自動同步；可手動新增／更新" + (hasCompleteCoverage ? "，完整資料可清理本站管理的舊事件" : "，不依缺漏刪除事件")
         : "匯入診斷：尚未收到課表資料。";
     }
 
-    const ready = connected && imported && hasCompleteCoverage && (!hasWeeklyCourses || hasTermRange);
-    elements.syncStatePill.textContent = ready ? "可同步" : (imported ? "需檢查" : "待設定");
+    const ready = connected && imported && !syncIssue;
+    elements.syncStatePill.textContent = ready ? "可同步" : (imported ? (syncIssue ? "需檢查" : "待授權") : "待設定");
     elements.syncStatePill.classList.toggle("ready", ready);
     elements.syncStatePill.classList.toggle("warning", imported && !hasCompleteCoverage);
     elements.syncCalendarBtn.disabled = working || !ready;
     elements.syncCalendarBtn.textContent = workKind === "sync" ? "同步中…" : "同步課表至 Google 日曆";
     elements.syncFootnote.textContent = !imported
-      ? "先在 OneCampus 課表頁使用小工具傳送完整課表，再同步至專屬日曆。"
+      ? "先使用 OneCampus 小工具匯入課表，再同步至專屬日曆。"
+      : syncIssue ? syncIssue
+      : !connected ? "連結 Google 後即可同步已匯入課程。"
       : !hasCompleteCoverage
-        ? pendingOverlaps ? "課表已保存，仍有重疊待確認。請先檢視衝突清單，整學期 Google 同步暫停。" : "目前課表已保存在網站，但學期完整性尚未驗證。為保護 Google 既有事件，整學期同步已暫停。"
-        : hasWeeklyCourses && !hasTermRange
-          ? "每週課程需要學期起迄日，請重新匯入包含學期範圍的資料。"
-        : connected
-          ? "只更新客製曆建立並標記的課表事件。"
-          : "連結 Google 後即可建立專屬課表日曆。";
+        ? "可新增及更新已匯入課程；學期完整性待驗證時，不會依缺漏刪除既有事件。" +
+          (pendingOverlaps ? " 另有 " + pendingOverlaps + " 組重疊待確認，請核對課表。" : "")
+        : "只管理客製曆建立並標記的課表事件。";
 
     elements.summarySource.textContent = imported
       ? snapshot.source + " · " + coverageLabel
@@ -484,10 +488,10 @@
       elements.demoBadge.textContent = "資料待驗證";
       elements.sourceNotice.hidden = false;
       elements.sourceNoticeText.textContent = pendingOverlaps
-        ? "已保留匯入課程，有 " + pendingOverlaps + " 組重疊待確認。請查看下方清單；不會依課程名稱自動取消任何課程。"
+        ? "已保留匯入課程，有 " + pendingOverlaps + " 組重疊待確認。可手動新增及更新 Google 事件；確認前不依缺漏刪除。請查看下方清單。"
         : snapshot.oneCampusTerm
-        ? "已匯入 OneCampus 課表，可切換週次查看；完整性尚未驗證，Google 整學期同步仍暫停。"
-        : "目前是單週或部分課程資料。其他既有週次已保留，整學期 Google 同步已暫停。";
+        ? "已匯入 OneCampus 課表，可切換週次查看。可手動同步已保存課程；完整性待驗證時不依缺漏刪除 Google 事件。"
+        : "目前是單週或部分課程資料。其他既有週次已保留；可手動新增及更新，未確認缺漏不會用於刪除。";
     } else if (hasWeeklyCourses && !hasTermRange) {
       elements.demoBadge.hidden = false;
       elements.demoBadge.textContent = "缺少學期日期";
@@ -530,7 +534,7 @@
     snapshot = window.OneCampusData.reviewOverlaps({ ...snapshot }, ids);
     if (!persistState().ok) { snapshot = before; return; }
     renderAll();
-    showToast(hasVerifiedTermCoverage(snapshot) ? "已記錄重疊確認，可手動同步完整課表。" : "已記錄重疊確認。學期完整性仍須獨立驗證。");
+    showToast(hasVerifiedTermCoverage(snapshot) ? "已記錄重疊確認，可手動同步課表。" : "已記錄重疊確認。可手動新增及更新課程；完整性仍待獨立驗證。");
   }
 
   function relativeTime(value) {
@@ -656,10 +660,8 @@
       showToast("請先使用 OneCampus 小工具傳送課表。", true);
       return;
     }
-    if (!hasVerifiedTermCoverage(snapshot)) {
-      showToast("目前資料不是經驗證的整學期完整快照；為保護其他週課程及 Google 日曆事件，已停止整學期同步與刪除。", true);
-      return;
-    }
+    try { window.OneCampusData.validateSyncableSnapshot(snapshot); }
+    catch (error) { showToast(error.message || "課程資料無效，請重新匯入。", true); return; }
 
     const google = window.SyncHubGoogle;
     const profile = google.getProfile();
@@ -667,12 +669,14 @@
       showToast("請先重新連結 Google 帳戶。", true);
       return;
     }
-    if (!window.confirm("確認將此裝置的完整課表同步至 " + profile.email + " 的客製曆專屬日曆？")) return;
+    if (!window.confirm("確認將此裝置已匯入的課程同步至 " + profile.email + " 的客製曆專屬日曆？")) return;
     setWorking(true, "sync");
     try {
       const result = await window.SyncHubGoogle.syncCourses(snapshot);
       lastSyncAt = new Date().toISOString();
-      addHistory("課表 → Google 日曆", "新增 " + result.added + " · 更新 " + result.updated + " · 移除 " + result.removed, false);
+      addHistory("課表 → Google 日曆", "新增 " + result.added + " · 更新 " + result.updated + " · 移除 " + result.removed +
+        (result.mergedRemoved ? "（其中合併舊節次 " + result.mergedRemoved + "）" : "") +
+        (result.deletionSkipped ? " · 完整性待驗證，未依缺漏刪除" : ""), false);
       renderConnectionState();
       showToast("已同步 " + result.total + " 筆課程至「" + result.calendarName + "」。");
     } catch (error) {
@@ -775,7 +779,7 @@
     renderAll();
     showToast(hasVerifiedTermCoverage(normalized)
       ? "已匯入經驗證的整學期課表，共 " + normalized.courses.length + " 筆課程。"
-      : "已匯入 " + normalized.courses.length + " 筆" + (normalized.completeness.status === "single-week" ? "單週" : "部分週次") + "課程；保留其他既有課程，Google 整學期刪除同步已鎖定。", true);
+      : "已匯入 " + normalized.courses.length + " 筆" + (normalized.completeness.status === "single-week" ? "單週" : "部分週次") + "課程；保留其他既有課程，可手動新增及更新 Google 事件，未確認缺漏不會用於刪除。", true);
   }
 
   function mergeIncompleteSnapshot(previous, incoming) {

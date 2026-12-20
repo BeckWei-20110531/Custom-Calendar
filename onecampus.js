@@ -365,12 +365,40 @@
       getOverlapReview(snapshot).every(conflict => conflict.confirmed));
   }
 
+  function validateSyncableSnapshot(snapshot) {
+    if (!snapshot || !Array.isArray(snapshot.courses) || !snapshot.courses.length) {
+      throw new Error("沒有可同步的課程。");
+    }
+    const termStart = String(snapshot.termStart || "");
+    const termEnd = String(snapshot.termEnd || "");
+    if ((termStart && !validDate(termStart)) || (termEnd && !validDate(termEnd)) ||
+        (termStart && termEnd && termStart > termEnd)) {
+      throw new Error("學期起迄日無效，請重新匯入課表。");
+    }
+    const keys = new Set();
+    const courses = [];
+    for (let index = 0; index < snapshot.courses.length; index += 1) {
+      const course = normalizeCourse({ ...snapshot.courses[index], key: undefined }, index);
+      if (snapshot.courses[index].key && snapshot.courses[index].key !== course.key) {
+        throw new Error("第 " + (index + 1) + " 筆課程的來源識別碼與課程資料不一致。");
+      }
+      if (keys.has(course.key)) throw new Error("課表有重複的課程識別碼，請重新匯入。");
+      keys.add(course.key);
+      if (!course.date && (!validDate(termStart) || !validDate(termEnd))) {
+        throw new Error("每週課程需要有效的學期起迄日，請重新匯入課表。");
+      }
+      courses.push(course);
+    }
+    return { ...snapshot, termStart, termEnd, courses };
+  }
+
   window.OneCampusData = {
     normalizeSnapshot,
     detectOverlaps,
     getOverlapReview,
     reviewOverlaps,
     validDate,
-    hasVerifiedTermCoverage
+    hasVerifiedTermCoverage,
+    validateSyncableSnapshot
   };
 })();

@@ -517,8 +517,16 @@
       .replace(".000", "");
   }
 
+  function courseIdentity(course) {
+    return course.date && course.sourceId?.startsWith("tschool:")
+      ? JSON.stringify([course.date, course.sourceId]) : "";
+  }
+
   function eventBody(course, snapshot) {
     let startDate = course.date;
+    const inTerm = window.OneCampusData.validDate(snapshot.termStart) &&
+      window.OneCampusData.validDate(snapshot.termEnd) &&
+      (!course.date || (course.date >= snapshot.termStart && course.date <= snapshot.termEnd));
     const body = {
       summary: course.title,
       location: course.location || "",
@@ -531,11 +539,13 @@
       extendedProperties: {
         private: {
           syncHub: "onecampus-v1",
-          syncKey: course.key,
-          syncTerm: snapshot.termStart + "|" + snapshot.termEnd
+          syncKey: course.key
         }
       }
     };
+    if (inTerm) body.extendedProperties.private.syncTerm = snapshot.termStart + "|" + snapshot.termEnd;
+    const identity = courseIdentity(course);
+    if (identity) body.extendedProperties.private.syncIdentity = identity;
 
     if (course.weekday) {
       if (!snapshot.termStart || !snapshot.termEnd) {
@@ -560,6 +570,53 @@
     body.start = { dateTime: startDate + "T" + course.start + ":00+08:00", timeZone: TIME_ZONE };
     body.end = { dateTime: startDate + "T" + course.end + ":00+08:00", timeZone: TIME_ZONE };
     return body;
+  }
+
+  function clockMinutes(clock) {
+    const [hour, minute] = clock.split(":").map(Number);
+    return hour * 60 + minute;
+  }
+
+  function consecutiveIdentity(course) {
+    if (!course.date || !course.sourceId) return null;
+    const schoolSlot = /^tschool:(.+):([1-8])$/.exec(course.sourceId);
+    return schoolSlot
+      ? { source: "tschool:" + schoolSlot[1], slot: Number(schoolSlot[2]) }
+      : { source: course.sourceId, slot: null };
+  }
+
+  function mergedCourseGroups(courses) {
+    const buckets = new Map();
+    const groups = [];
+    for (const course of courses) {
+      const identity = consecutiveIdentity(course);
+      if (!identity) {
+        groups.push([course]);
+        continue;
+      }
+      const key = JSON.stringify([course.date, identity.source, course.title, course.location || "", course.teacher || ""]);
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push({ course, identity });
+    }
+    for (const bucket of buckets.values()) {
+      bucket.sort((left, right) => left.course.start.localeCompare(right.course.start));
+      let current = [];
+      let last = null;
+      for (const entry of bucket) {
+        const gap = last ? clockMinutes(entry.course.start) - clockMinutes(last.course.end) : -1;
+        const nextSlot = last && (last.identity.slot === null
+          ? entry.identity.slot === null
+          : entry.identity.slot === last.identity.slot + 1);
+        if (!last || gap < 0 || gap > 30 || !nextSlot) {
+          if (current.length) groups.push(current);
+          current = [];
+        }
+        current.push(entry.course);
+        last = entry;
+      }
+      if (current.length) groups.push(current);
+    }
+    return groups;
   }
 
   async function listManagedEvents(calendarId) {
@@ -589,10 +646,20 @@
       event.extendedProperties.private.syncKey;
   }
 
+  function managedIdentity(event) {
+    const properties = event.extendedProperties?.private || {};
+    if (properties.syncIdentity) return properties.syncIdentity;
+    const legacyKey = String(properties.syncKey || "");
+    const parts = /^(tschool:.*)\|(\d{4}-\d{2}-\d{2})\|\d{2}:\d{2}$/.exec(legacyKey);
+    return parts ? JSON.stringify([parts[2], parts[1]]) : "";
+  }
+
   function belongsToTerm(event, snapshot) {
     const properties = event.extendedProperties?.private || {};
     if (properties.syncHub !== "onecampus-v1") return false;
-    if (properties.syncTerm) return properties.syncTerm === snapshot.termStart + "|" + snapshot.termEnd;
+    if (properties.syncTerm && properties.syncTerm !== "|") {
+      return properties.syncTerm === snapshot.termStart + "|" + snapshot.termEnd;
+    }
     const start = event.start?.dateTime || event.start?.date || "";
     const date = start.slice(0, 10);
     if (!window.OneCampusData.validDate(date) || date < snapshot.termStart || date > snapshot.termEnd) return false;
@@ -631,35 +698,64 @@
   }
 
   async function syncCourses(snapshot) {
-    if (!snapshot || !Array.isArray(snapshot.courses) || snapshot.courses.length === 0) {
-      throw new Error("沒有可同步的課程。");
-    }
-    if (!window.OneCampusData?.hasVerifiedTermCoverage(snapshot)) {
-      throw new Error("目前資料不是經驗證的整學期完整快照；為保護其他週課程及 Google 日曆事件，已停止整學期同步與刪除。請完成並驗證整學期資料後再試。");
-    }
+    snapshot = window.OneCampusData.validateSyncableSnapshot(snapshot);
+    const allowMissingDeletion = window.OneCampusData.hasVerifiedTermCoverage(snapshot);
 
     const desired = new Map();
-    for (const course of snapshot.courses) {
+    const mergedMembers = new Map();
+    for (const members of mergedCourseGroups(snapshot.courses)) {
+      const course = members.length === 1 ? members[0] : { ...members[0], end: members[members.length - 1].end };
       const body = eventBody(course, snapshot);
-      if (body) desired.set(course.key, body);
+      if (!body) continue;
+      desired.set(course.key, body);
+      for (const member of members.slice(1)) mergedMembers.set(member.key, course.key);
     }
     for (const exception of (snapshot.exceptions || [])) {
       if (!exception.replacement) continue;
       const body = eventBody(exception.replacement, snapshot);
       if (body) desired.set(exception.replacement.key, body);
     }
-    if (!desired.size) throw new Error("課程日期都不在學期範圍內，沒有可同步的事件。");
+    if (!desired.size) throw new Error("沒有落在有效日期內的可同步課程。");
+    const desiredByIdentity = new Map();
+    for (const [key, body] of desired) {
+      const identity = body.extendedProperties.private.syncIdentity;
+      if (!identity) continue;
+      desiredByIdentity.set(identity, desiredByIdentity.has(identity) ? null : key);
+    }
 
     const calendar = await ensureCourseCalendar();
     const existingEvents = await listManagedEvents(calendar.id);
     const existingByKey = new Map();
     const duplicates = [];
+    const mergedOldEvents = [];
+    const exact = [];
+    const byIdentity = [];
+    const missingCandidates = [];
     for (const event of existingEvents) {
-      if (!belongsToTerm(event, snapshot)) continue;
+      if (event.extendedProperties?.private?.syncHub !== "onecampus-v1") continue;
       const key = managedKey(event);
       if (!key) continue;
-      if (existingByKey.has(key)) duplicates.push(event);
-      else existingByKey.set(key, event);
+      const target = desired.get(key);
+      if (mergedMembers.has(key) && !target) {
+        // These keys are present in the imported courses and now share one event.
+        mergedOldEvents.push(event);
+        continue;
+      }
+      if (target && (!target.recurrence || belongsToTerm(event, snapshot))) {
+        exact.push({ key, event });
+        continue;
+      }
+      const identityKey = desiredByIdentity.get(managedIdentity(event));
+      if (identityKey) {
+        byIdentity.push({ key: identityKey, event });
+        continue;
+      }
+      if (allowMissingDeletion && belongsToTerm(event, snapshot)) missingCandidates.push({ key, event });
+    }
+    // Exact keys win over a legacy key whose start time changed.
+    for (const candidate of exact.concat(byIdentity, missingCandidates)) {
+      if (existingByKey.has(candidate.key)) duplicates.push(candidate.event);
+      else existingByKey.set(candidate.key, candidate.event);
     }
 
     let added = 0;
@@ -684,15 +780,25 @@
     }
 
     let removed = 0;
-    for (const [key, event] of existingByKey) {
-      if (!desired.has(key)) {
-        await deleteManagedEvent(calendar.id, event.id);
-        removed += 1;
-      }
+    let mergedRemoved = 0;
+    // A partial import may clean up only managed events for explicitly present,
+    // merged lesson segments. Absence of any other course is never deletion evidence.
+    for (const event of mergedOldEvents) {
+      await deleteManagedEvent(calendar.id, event.id);
+      removed += 1;
+      mergedRemoved += 1;
     }
     for (const event of duplicates) {
       await deleteManagedEvent(calendar.id, event.id);
       removed += 1;
+    }
+    if (allowMissingDeletion) {
+      for (const [key, event] of existingByKey) {
+        if (!desired.has(key)) {
+          await deleteManagedEvent(calendar.id, event.id);
+          removed += 1;
+        }
+      }
     }
 
     return {
@@ -701,6 +807,8 @@
       updated,
       unchanged,
       removed,
+      mergedRemoved,
+      deletionSkipped: !allowMissingDeletion,
       total: desired.size
     };
   }
@@ -791,11 +899,4 @@
     listSubscribedCalendars
   };
 
-  // Keep an unconditional final integrity gate at the public sync boundary.
-  const guardedSyncCourses = window.SyncHubGoogle.syncCourses;
-  window.SyncHubGoogle.syncCourses = function (snapshot) {
-    const verified = window.OneCampusData?.hasVerifiedTermCoverage(snapshot);
-    if (!verified) return Promise.reject(new Error("目前資料不是經驗證的整學期完整快照；為保護其他週課程及 Google 日曆事件，已停止整學期同步與刪除。"));
-    return guardedSyncCourses(snapshot);
-  };
 })();

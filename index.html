@@ -225,9 +225,9 @@
                   <p class="field-hint">目錄權限由學校管理。加入同學後，仍須取得對方日曆的忙碌／有空權限。</p>
                 </form>
                 <p id="contactSearchStatus" class="form-feedback" role="status" aria-live="polite"></p>
-                <div id="contactResults" class="contact-results" aria-live="polite"></div>
+                <div id="contactResults" class="contact-results" role="region" aria-label="學生搜尋結果" aria-live="polite" tabindex="0"></div>
                 <h3 class="field-label selected-label" id="selectedPeopleLabel">已選同學（0 位）</h3>
-                <div class="selected-people" id="selectedPeople" aria-labelledby="selectedPeopleLabel"></div>
+                <div class="selected-people" id="selectedPeople" role="region" aria-labelledby="selectedPeopleLabel" tabindex="0"></div>
                 <div class="meeting-controls">
                   <label class="field-label" for="meetingDuration">最短空檔</label>
                   <select id="meetingDuration">
@@ -251,7 +251,7 @@
                   <p class="field-hint">從今天起，平日 08:25–16:55（台灣時間）。已過去的時間會排除。</p>
                   <button class="button button-primary full-width" id="findSlotsBtn" type="button">查詢共同空檔</button>
                 </div>
-                <p class="form-feedback" id="availabilityFeedback" aria-live="polite"></p>
+                <p class="form-feedback" id="availabilityFeedback" aria-live="polite" tabindex="0"></p>
               </section>
 
               <section class="panel slots-panel" aria-labelledby="slotsHeading">
@@ -262,7 +262,7 @@
                   </div>
                   <span class="availability-count" id="slotCount">0 個時段</span>
                 </div>
-                <div id="slotResults" class="slot-results empty-results">
+                <div id="slotResults" class="slot-results empty-results" role="region" aria-label="共同空檔查詢結果" tabindex="0">
                   <div class="empty-state">
                     <span class="empty-orbit" aria-hidden="true"><i></i><i></i></span>
                     <strong>搜尋後會顯示共同空檔</strong>

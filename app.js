@@ -969,6 +969,7 @@
     const revision = ++searchRevision;
     searchedContacts = [];
     renderSearchContacts();
+    elements.contactResults.scrollTop = 0;
     return revision;
   }
 
@@ -1003,6 +1004,7 @@
     }
     searchedContacts = Array.from(result.values()).slice(0, MAX_SEARCH_RESULTS);
     renderSearchContacts();
+    elements.contactResults.scrollTop = 0;
   }
 
   function scheduleContactSearch(immediate = false) {
@@ -1106,6 +1108,7 @@
     elements.slotCount.textContent = "0 個時段";
     elements.slotResults.classList.add("empty-results");
     elements.slotResults.innerHTML = initialSlotResults;
+    elements.slotResults.scrollTop = 0;
   }
 
   function taipeiTime(dateString, clock) {

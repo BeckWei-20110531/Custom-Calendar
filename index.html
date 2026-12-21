@@ -6,11 +6,11 @@
     <meta name="theme-color" content="#f5f6f2">
     <meta name="description" content="把 OneCampus 課表、Google 日曆與同學共同空檔放在同一個工作區。">
     <title>客製曆｜課表與共同空檔</title>
-    <link rel="stylesheet" href="./styles.css?v=20261220-3">
+    <link rel="stylesheet" href="./styles.css?v=20261221-1">
     <script src="./config.js" defer></script>
-    <script src="./google-calendar.js?v=20261220-3" defer></script>
-    <script src="./onecampus.js?v=20261220-3" defer></script>
-    <script src="./app.js?v=20261220-3" defer></script>
+    <script src="./google-calendar.js?v=20261221-1" defer></script>
+    <script src="./onecampus.js?v=20261221-1" defer></script>
+    <script src="./app.js?v=20261221-1" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -63,7 +63,7 @@
             <span id="topbarViewName">課表總覽</span>
           </div>
           <div class="topbar-actions">
-            <span class="build-version" id="siteBuildVersion">網站版 2026.12.20.3</span>
+            <span class="build-version" id="siteBuildVersion">網站版 2026.12.21.1</span>
             <button class="button button-secondary" id="setupHelpBtn" type="button">使用指南</button>
             <span class="today-label" id="todayLabel"></span>
           </div>
@@ -184,7 +184,7 @@
               <div>
                 <p class="eyebrow">一起安排時間</p>
                 <h1 id="availabilityTitle">找出你們都方便的時段。</h1>
-                <p class="page-description">搜尋姓名或信箱，加入同學後比較已分享日曆的忙碌時段。</p>
+                <p class="page-description">搜尋姓名或信箱，找出共同空檔並選擇時段建立活動。</p>
               </div>
             </div>
 
@@ -197,9 +197,7 @@
                   </div>
                 </div>
                 <div class="search-authorizations">
-                  <button class="button button-secondary" type="button" id="searchConnectGoogleBtn" data-connect-google>連結 Google</button>
-                  <button class="button button-secondary" type="button" id="directoryAuthBtn" disabled>授權學校目錄</button>
-                  <button class="button button-secondary" type="button" id="contactsAuthBtn" disabled>授權個人聯絡人</button>
+                  <button class="button button-secondary" type="button" id="searchConnectGoogleBtn">前往 Google 連線設定</button>
                 </div>
                 <p id="searchPermissionStatus" class="field-hint" role="status">請先連結學校 Google 帳號。</p>
                 <form id="contactSearchForm" class="search-form">
@@ -236,6 +234,7 @@
                   </select>
                   <p class="field-hint">從今天起，平日 08:25–16:55（台灣時間）。已過去的時間會排除。</p>
                   <button class="button button-primary full-width" id="findSlotsBtn" type="button">查詢共同空檔</button>
+                  <button class="button button-secondary full-width" id="manualEventBtn" type="button" hidden>自行指定時間建立活動</button>
                 </div>
                 <p class="form-feedback" id="availabilityFeedback" aria-live="polite" tabindex="0"></p>
               </section>
@@ -298,22 +297,22 @@
                 </div>
                 <p class="eyebrow">空檔與同步</p>
                 <h2 id="googleSettingsTitle">Google Calendar</h2>
-                <p>讀取你與同學的忙碌區間，並將課表同步到客製曆建立的專屬日曆。</p>
+                <p>一次連結 Google 帳戶，可選擇授權以下功能。日後可在此補充缺少的權限。</p>
                 <div class="permission-list">
                   <span><i></i>查看忙碌時段</span>
                   <span><i></i>讀取已分享日曆的時間區間（不顯示內容）</span>
                   <span><i></i>建立及更新專屬課表日曆</span>
+                  <span><i></i>搜尋學校目錄及個人聯絡人</span>
+                  <span><i></i>建立個人日曆活動並邀請同學</span>
                 </div>
                 <div class="settings-actions">
                   <button class="button button-primary" type="button" id="settingsConnectGoogleBtn">連結 Google 帳戶</button>
+                  <button class="button button-secondary" type="button" id="settingsSwitchGoogleBtn" hidden>切換帳戶</button>
                   <button class="button button-secondary" type="button" id="disconnectGoogleBtn" hidden>中斷連線</button>
                 </div>
                 <div class="setup-note" id="googleSetupNote">尚未連線。Google OAuth Client ID 需由網站管理者設定。</div>
                 <div class="permission-detail" id="googlePermissionDetail"></div>
-                <div class="settings-actions">
-                  <button class="button button-secondary" type="button" id="settingsDirectoryAuthBtn">授權學校目錄</button>
-                  <button class="button button-secondary" type="button" id="settingsContactsAuthBtn">授權個人聯絡人</button>
-                </div>
+                <button class="button button-secondary" type="button" id="settingsBasicGoogleBtn" hidden>僅連結基本日曆功能</button>
               </section>
             </div>
 
@@ -378,16 +377,16 @@
                   <div><span aria-hidden="true">▦</span><div><strong>匯入學校課表</strong><p>自動讀取 OneCampus 整學期課程。</p></div></div>
                   <div><span aria-hidden="true">G</span><div><strong>同步 Google 日曆</strong><p>將課程加入客製曆專屬日曆。</p></div></div>
                   <div><span aria-hidden="true">◎</span><div><strong>搜尋同學</strong><p>授權學校目錄後，可直接輸入姓名。</p></div></div>
-                  <div><span aria-hidden="true">◷</span><div><strong>查詢共同空檔</strong><p>比較已分享的忙碌時間。</p></div></div>
+                  <div><span aria-hidden="true">◷</span><div><strong>查詢共同空檔</strong><p>比較已分享的忙碌時間，建立活動並邀請成員。</p></div></div>
                 </div>
                 <p class="field-hint">依需求設定即可，每個步驟都可以稍後完成。</p>
               </section>
               <section class="guide-step" id="guideStep1" hidden>
-                <p>連結學校 Google 帳戶，查看自己的忙碌時間、同步專屬課表日曆，以及查詢同學已分享的時間。</p>
+                <p>連結 Google 帳戶時，可在同一次授權視窗選擇網站需要的權限。</p>
                 <div class="guide-action-card"><strong>Google 日曆</strong><span id="guideGoogleState" role="status">尚未連結</span><button class="button button-primary" id="guideConnectGoogle" type="button">連結 Google 帳戶</button></div>
-                <div class="guide-action-card"><strong>學校目錄（姓名搜尋）</strong><span id="guideDirectoryState">尚未授權</span><button class="button button-secondary" id="guideDirectoryAuth" type="button">授權學校目錄</button></div>
-                <div class="guide-action-card"><strong>個人聯絡人（選用）</strong><span id="guideContactsState">尚未授權</span><button class="button button-secondary" id="guideContactsAuth" type="button">授權個人聯絡人</button></div>
-                <p class="field-hint">若只想查看學校課表，可直接略過。姓名搜尋需學校允許的目錄權限。</p>
+                <ul class="guide-permissions" id="guidePermissionDetail"></ul>
+                <button class="button button-secondary" id="guideBasicGoogleBtn" type="button" hidden>僅連結基本日曆功能</button>
+                <p class="field-hint">活動會由你確認後建立並邀請成員。你可以只同意需要的項目，或稍後在連線設定補充授權。學校可能限制部分權限。</p>
               </section>
               <section class="guide-step" id="guideStep2" hidden>
                 <p>在電腦版 Chrome 安裝小工具即可讀取整學期課表。</p>
@@ -417,7 +416,7 @@
               <section class="guide-step" id="guideStep4" hidden>
                 <div class="guide-features">
                   <div><span aria-hidden="true">▦</span><div><strong>課表總覽</strong><p>切換週次、查看課程及同步 Google。</p></div></div>
-                  <div><span aria-hidden="true">◷</span><div><strong>共同空檔</strong><p>搜尋同學、選擇成員與時長，查詢共同時間。</p></div></div>
+                  <div><span aria-hidden="true">◷</span><div><strong>共同空檔</strong><p>搜尋同學、查詢共同時間，選擇時段建立活動。</p></div></div>
                   <div><span aria-hidden="true">⌘</span><div><strong>連線設定</strong><p>管理授權、小工具、備份與同步記錄。</p></div></div>
                   <div><span aria-hidden="true">●</span><div><strong>個人資訊與連線狀態</strong><p>側邊欄顯示帳戶及服務狀態，點擊服務可前往設定。</p></div></div>
                 </div>
@@ -431,6 +430,26 @@
             </footer>
           </dialog>
 
+          <dialog class="help-dialog event-dialog" id="eventDialog" aria-labelledby="eventDialogTitle">
+            <p class="eyebrow">共同空檔</p>
+            <h2 id="eventDialogTitle">建立 Google 日曆活動</h2>
+            <p id="eventSlotLabel" class="dialog-intro"></p>
+            <form id="eventForm">
+              <label class="field-label" for="eventName">活動名稱</label>
+              <input id="eventName" type="text" maxlength="160" required placeholder="例如：小組討論">
+              <div id="eventDateField" hidden><label class="field-label" for="eventDate">日期（台灣時間）</label><input type="date" id="eventDate" required disabled></div>
+              <div class="event-time-fields">
+                <div><label class="field-label" for="eventStart">開始</label><input type="time" id="eventStart" step="1" required></div>
+                <div><label class="field-label" for="eventEnd">結束</label><input type="time" id="eventEnd" step="1" required></div>
+              </div>
+              <p class="field-label">受邀成員</p>
+              <p id="eventAttendees" class="event-attendees"></p>
+              <p class="field-hint">活動會加入你的 Google 主要日曆，並向以上成員發送 Google 日曆邀請。</p>
+              <p id="eventFeedback" class="form-feedback" role="status"></p>
+              <button class="button button-secondary" id="eventGoogleSettingsBtn" type="button" hidden>前往 Google 連線設定</button>
+              <div class="dialog-actions"><button class="button button-secondary" id="cancelEventBtn" type="button">取消</button><button class="button button-primary" id="createEventBtn" type="submit">建立並寄送邀請</button></div>
+            </form>
+          </dialog>
           <div class="toast" id="toast" role="status" aria-live="polite"></div>
         </div>
       </main>

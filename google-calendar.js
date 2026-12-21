@@ -5,21 +5,16 @@
   const PROFILE_KEY = "sync-hub-google-profile-v1";
   const CALENDAR_NAME = "客製曆｜OneCampus 課表";
   const TIME_ZONE = "Asia/Taipei";
-  const SCOPES = [
-    "openid",
-    "email",
-    "profile",
-    "https://www.googleapis.com/auth/calendar.readonly",
-    "https://www.googleapis.com/auth/calendar.freebusy",
-    "https://www.googleapis.com/auth/calendar.app.created",
-    "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
-  ].join(" ");
   const DIRECTORY_SCOPE = "https://www.googleapis.com/auth/directory.readonly";
   const CONTACTS_SCOPE = "https://www.googleapis.com/auth/contacts.readonly";
   const CALENDAR_LIST_SCOPE = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
   const CALENDAR_READ_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
   const CALENDAR_FREEBUSY_SCOPE = "https://www.googleapis.com/auth/calendar.freebusy";
   const CALENDAR_WRITE_SCOPE = "https://www.googleapis.com/auth/calendar.app.created";
+  const EVENT_WRITE_SCOPE = "https://www.googleapis.com/auth/calendar.events.owned";
+  const IDENTITY_SCOPES = ["openid", "email", "profile"];
+  const BASIC_SCOPES = [...IDENTITY_SCOPES, CALENDAR_READ_SCOPE, CALENDAR_FREEBUSY_SCOPE, CALENDAR_WRITE_SCOPE, CALENDAR_LIST_SCOPE];
+  const SCOPES = [...BASIC_SCOPES, DIRECTORY_SCOPE, CONTACTS_SCOPE, EVENT_WRITE_SCOPE];
   const SEARCH_LIMIT = 12;
 
   let accessToken = "";
@@ -28,7 +23,7 @@
   let identity = null;
   let verifiedEmail = "";
   let sessionRevision = 0;
-  const peopleTokens = new Map();
+  const unavailableSearchSources = new Set();
   let calendarListCache = null;
   let contactWarmup = null;
   let identityScriptPromise = null;
@@ -80,7 +75,7 @@
     return identityScriptPromise;
   }
 
-  async function requestToken(prompt, scope = SCOPES, loginHint = "") {
+  async function requestToken(prompt, scopes = SCOPES, loginHint = "") {
     const clientId = configuredClientId();
     if (!clientId) {
       throw new Error("網站管理者尚未設定 Google OAuth Client ID。請在 Google Cloud Console 建立 Web 應用程式用戶端，並設定 config.js。");
@@ -90,9 +85,8 @@
     return new Promise(function (resolve, reject) {
       const client = window.google.accounts.oauth2.initTokenClient({
         client_id: clientId,
-        scope,
-        // Calendar and each People source have independent, least-privilege tokens.
-        include_granted_scopes: false,
+        scope: scopes.join(" "),
+        include_granted_scopes: true,
         login_hint: loginHint || undefined,
         callback: function (response) {
           if (response.error) {
@@ -140,21 +134,21 @@
 
   function clearSearchSession() {
     sessionRevision++;
-    peopleTokens.clear();
+    unavailableSearchSources.clear();
     calendarListCache = null;
     contactWarmup = null;
   }
 
-  async function authorizeCalendar(prompt, expectedEmail = "") {
+  async function authorizeCalendar(prompt, expectedEmail = "", scopes = SCOPES) {
     const revision = sessionRevision;
-    const response = await requestToken(prompt, SCOPES, expectedEmail);
+    const response = await requestToken(prompt, scopes, expectedEmail);
     const profile = await readIdentity(response.access_token);
     if (revision !== sessionRevision) throw new Error("Google 帳戶連線已變更，請再試一次。");
     const email = String(profile.email).toLowerCase();
     if (expectedEmail && email !== expectedEmail.toLowerCase()) {
       throw new Error("Google 帳戶與原連線不同。請先重新連結 Google 帳戶。");
     }
-    if (verifiedEmail !== email) clearSearchSession();
+    clearSearchSession();
     accessToken = response.access_token;
     tokenExpiresAt = Date.now() + Number(response.expires_in || 3600) * 1000;
     grantedScopes = tokenScopes(response);
@@ -167,12 +161,35 @@
   }
 
   async function getToken() {
-    if (!hasCalendarSession()) await authorizeCalendar("", getProfile()?.email || "");
+    if (!hasCalendarSession()) {
+      // A normal API renewal requests only the previously approved permissions.
+      const scopes = grantedScopes.size ? [...new Set([...IDENTITY_SCOPES, ...SCOPES.filter(scope => grantedScopes.has(scope))])] : SCOPES;
+      await authorizeCalendar("", getProfile()?.email || "", scopes);
+    }
     return accessToken;
   }
 
-  async function connect() {
-    return authorizeCalendar("select_account consent");
+  function missingScopes() {
+    const state = searchAuthorizationState();
+    const missing = [];
+    if (!state.canReadCalendar) missing.push(CALENDAR_READ_SCOPE);
+    if (!state.canReadBusy) missing.push(CALENDAR_FREEBUSY_SCOPE);
+    if (!state.canSync) missing.push(CALENDAR_WRITE_SCOPE);
+    if (!state.calendar) missing.push(CALENDAR_LIST_SCOPE);
+    if (!state.directory) missing.push(DIRECTORY_SCOPE);
+    if (!state.contacts) missing.push(CONTACTS_SCOPE);
+    if (!state.canCreateEvent) missing.push(EVENT_WRITE_SCOPE);
+    return missing;
+  }
+
+  async function connect({ switchAccount = false, basicOnly = false } = {}) {
+    const rememberedEmail = getProfile()?.email || "";
+    const current = hasCalendarSession();
+    if (basicOnly) return authorizeCalendar(rememberedEmail ? "" : "select_account", rememberedEmail, BASIC_SCOPES);
+    if (switchAccount || !rememberedEmail) return authorizeCalendar("select_account", "", SCOPES);
+    const missing = current ? missingScopes() : SCOPES;
+    if (current && !missing.length) return getProfile();
+    return authorizeCalendar("", rememberedEmail, [...new Set([...IDENTITY_SCOPES, ...missing])]);
   }
 
   function saveProfile(profile) {
@@ -203,10 +220,7 @@
 
   function disconnect() {
     if (window.google?.accounts?.oauth2) {
-      const tokens = new Set([accessToken, ...Array.from(peopleTokens.values(), record => record.token)]);
-      for (const token of tokens) {
-        if (token) window.google.accounts.oauth2.revoke(token, function () {});
-      }
+      if (accessToken) window.google.accounts.oauth2.revoke(accessToken, function () {});
     }
     accessToken = "";
     tokenExpiresAt = 0;
@@ -290,65 +304,34 @@
 
   function searchToken(source) {
     const current = hasCalendarSession();
+    if (!current || unavailableSearchSources.has(source)) return "";
     if (source === "calendar") {
-      return current && (grantedScopes.has(CALENDAR_LIST_SCOPE) || grantedScopes.has(CALENDAR_READ_SCOPE)) ? accessToken : "";
+      return (grantedScopes.has(CALENDAR_LIST_SCOPE) || grantedScopes.has(CALENDAR_READ_SCOPE)) ? accessToken : "";
     }
-    const scope = optionalScope(source);
-    const record = peopleTokens.get(source);
-    if (record && record.email === verifiedEmail && Date.now() < record.expiresAt - 60000) return record.token;
-    return current && grantedScopes.has(scope) ? accessToken : "";
+    return grantedScopes.has(optionalScope(source)) ? accessToken : "";
   }
 
   function searchAuthorizationState() {
     const connected = hasCalendarSession();
-    return {
+    const state = {
       email: verifiedEmail,
       connected,
       directory: Boolean(searchToken("directory")),
       contacts: Boolean(searchToken("contacts")),
       calendar: Boolean(searchToken("calendar")),
+      canReadCalendar: connected && grantedScopes.has(CALENDAR_READ_SCOPE),
       canReadBusy: connected && (grantedScopes.has(CALENDAR_FREEBUSY_SCOPE) || grantedScopes.has(CALENDAR_READ_SCOPE)),
       canSync: connected && grantedScopes.has(CALENDAR_WRITE_SCOPE),
+      canCreateEvent: connected && grantedScopes.has(EVENT_WRITE_SCOPE),
       problem: calendarProblem
     };
+    state.complete = state.canReadCalendar && state.canReadBusy && state.canSync && state.calendar &&
+      state.directory && state.contacts && state.canCreateEvent;
+    return state;
   }
 
   function searchLabel(source) {
     return { directory: "學校組織目錄", contacts: "個人聯絡人", calendar: "已加入的日曆" }[source];
-  }
-
-  function describeSearchAuthorizationError(error, source) {
-    const code = String(error?.code || "");
-    if (/admin_policy_enforced|org_internal|admin_policy/i.test(code + " " + error?.message)) {
-      return searchLabel(source) + "受到學校管理員的 OAuth 政策限制，請聯絡學校資訊管理員。";
-    }
-    if (code === "access_denied") return searchLabel(source) + "未獲授權。若 Google 顯示管理員限制，請聯絡學校資訊管理員。";
-    if (code === "popup_closed") return searchLabel(source) + "授權視窗已關閉。";
-    if (code === "popup_failed_to_open") return "無法開啟 Google 授權視窗，請確認瀏覽器允許彈出式視窗。";
-    return searchLabel(source) + "授權失敗：" + (error?.message || "請重新授權。");
-  }
-
-  async function authorizePeopleSearch(source) {
-    const scope = optionalScope(source);
-    const email = verifiedEmail;
-    if (!email) throw new Error("請先連結 Google 學校帳號。");
-    const revision = sessionRevision;
-    try {
-      // Optional permissions use their own token. A denied school scope cannot disable the existing Calendar session.
-      const response = await requestToken("", "openid email profile " + scope, email);
-      const scopes = tokenScopes(response);
-      if (!scopes.has(scope)) throw Object.assign(new Error("未同意所需的唯讀權限。"), { code: "access_denied" });
-      const profile = await readIdentity(response.access_token);
-      if (revision !== sessionRevision || String(profile.email).toLowerCase() !== email) {
-        throw new Error("請使用目前已連結的 Google 帳戶授權。");
-      }
-      peopleTokens.set(source, {
-        token: response.access_token, email, expiresAt: Date.now() + Number(response.expires_in || 3600) * 1000
-      });
-      if (source === "contacts") contactWarmup = null;
-    } catch (error) {
-      throw new Error(describeSearchAuthorizationError(error, source));
-    }
   }
 
   async function searchApi(url, source, signal) {
@@ -375,10 +358,11 @@
     const reasons = [body?.error?.status, ...(body?.error?.errors || []).map(item => item.reason),
       ...(body?.error?.details || []).map(item => item.reason)].join(" ");
     if (response.status === 401 || /ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(reasons) || /insufficient authentication scopes/i.test(message)) {
-      peopleTokens.delete(source);
-      if (source === "calendar" && response.status === 401) {
-        invalidateCalendarToken(token);
-      } else if (source !== "calendar") grantedScopes.delete(optionalScope(source));
+      if (response.status === 401) invalidateCalendarToken(token);
+      else if (token === accessToken) {
+        unavailableSearchSources.add(source);
+        notifyAuthorizationChange();
+      }
       throw Object.assign(new Error(searchLabel(source) + "授權已失效或缺少所需權限，請重新授權。"), { blocked: true });
     }
     if (/SERVICE_DISABLED|accessNotConfigured/i.test(reasons) || /API has not been used|API is disabled/i.test(message)) {
@@ -500,6 +484,7 @@
 
   async function ensureCourseCalendar() {
     const profile = await getUserProfile();
+    if (!searchAuthorizationState().canSync) throw new Error("缺少專屬課表日曆寫入權限，請在連線設定補充授權。");
     const ownerEmail = profile.email || "";
     const savedCalendar = storedCalendarRecords().find(function (record) {
       return record.email.toLowerCase() === ownerEmail.toLowerCase();
@@ -823,7 +808,58 @@
     };
   }
 
+  async function createEvent({ id, ownerEmail, title, start, end, attendees }) {
+    const state = searchAuthorizationState();
+    if (!state.canCreateEvent) throw new Error("請先在連線設定補充 Google 活動建立權限。");
+    if (String(ownerEmail || "").toLowerCase() !== state.email) throw new Error("Google 帳戶已變更，請重新查詢共同空檔。");
+    const summary = String(title || "").trim();
+    const first = Date.parse(start);
+    const last = Date.parse(end);
+    if (!/^[0-9a-f]{32}$/.test(id || "") || !summary || summary.length > 160 ||
+        !Number.isFinite(first) || !Number.isFinite(last) || first >= last || first <= Date.now()) {
+      throw new Error("活動名稱、日期或時間無效，請確認後重試。");
+    }
+    const recipients = [...new Set((Array.isArray(attendees) ? attendees : []).map(email => String(email).trim().toLowerCase()))]
+      .filter(email => email !== state.email);
+    if (!recipients.length || recipients.length > 49 || recipients.some(email => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+      throw new Error("請確認受邀成員的信箱。");
+    }
+    // An explicit invitation is written to the user's primary calendar, not the
+    // separate course calendar. The course sync marker is never set on it.
+    const base = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+    const body = {
+      id, summary,
+      start: { dateTime: new Date(first).toISOString(), timeZone: TIME_ZONE },
+      end: { dateTime: new Date(last).toISOString(), timeZone: TIME_ZONE },
+      attendees: recipients.map(email => ({ email }))
+    };
+    try {
+      const event = await api(base + "?sendUpdates=all", {
+        method: "POST", body: JSON.stringify(body)
+      }, "建立 Google 活動失敗");
+      if (event?.id !== id) throw new Error("Google 未確認活動識別碼，請先查看 Google 日曆再重試。");
+      return event;
+    } catch (error) {
+      if (apiStatus(error) === 409 && searchAuthorizationState().email === state.email) {
+        // Retrying a request after a lost reply retains its client-generated ID.
+        const event = await api(base + "/" + encodeURIComponent(id), {}, "確認已建立活動失敗");
+        const actual = (event.attendees || []).filter(person => !person.organizer && !person.self)
+          .map(person => String(person.email).toLowerCase()).sort();
+        if (event.id === id && event.summary === summary && Date.parse(event.start?.dateTime) === first &&
+            Date.parse(event.end?.dateTime) === last && JSON.stringify(actual) === JSON.stringify(recipients.sort())) return event;
+        throw new Error("同一識別碼的活動已有不同內容，請先在 Google 日曆確認。");
+      }
+      if (apiStatus(error) === 403 && /insufficient authentication scopes|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(error.message)) {
+        grantedScopes.delete(EVENT_WRITE_SCOPE);
+        notifyAuthorizationChange();
+      }
+      throw error;
+    }
+  }
+
   async function queryFreeBusy(calendarIds, timeMin, timeMax) {
+    await getToken();
+    if (!searchAuthorizationState().canReadBusy) throw new Error("缺少忙碌時段讀取權限，請在連線設定補充授權。");
     const uniqueIds = Array.from(new Set(calendarIds.map(function (id) {
       return String(id || "").trim();
     }).filter(Boolean)));
@@ -901,10 +937,10 @@
     isConnected,
     ensureCourseCalendar,
     syncCourses,
+    createEvent,
     queryFreeBusy,
     lookupCalendar,
     searchAuthorizationState,
-    authorizePeopleSearch,
     searchDirectoryPeople,
     searchPersonalContacts,
     listSubscribedCalendars

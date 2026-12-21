@@ -57,8 +57,6 @@
     contactSearchForm: document.getElementById("contactSearchForm"),
     contactSearchInput: document.getElementById("contactSearchInput"),
     contactSearchButton: document.getElementById("contactSearchButton"),
-    directoryAuthBtn: document.getElementById("directoryAuthBtn"),
-    contactsAuthBtn: document.getElementById("contactsAuthBtn"),
     searchConnectGoogleBtn: document.getElementById("searchConnectGoogleBtn"),
     searchPermissionStatus: document.getElementById("searchPermissionStatus"),
     contactSearchStatus: document.getElementById("contactSearchStatus"),
@@ -96,7 +94,6 @@
   let searchRevision = 0;
   let searchController = null;
   let composingName = false;
-  let authorizingSearch = false;
   const searchIssues = {};
   let recentContactsMemory = { owner: "", candidates: [] };
   let availabilityRevision = 0;
@@ -112,6 +109,9 @@
   const IMPORT_PROTOCOL = 2;
   let lastImportFailure = null;
   let googleConnectionError = "";
+  let allowBasicGoogle = false;
+  let availableSlots = [];
+  let eventDraft = null;
   let guideStep = 0;
   const guideTitles = ["把課表和空檔放在一起", "連結 Google 帳戶", "安裝 OneCampus 小工具", "匯入學校課表", "開始使用客製曆"];
   const campusCommunication = { state: "unknown", version: "", lastReply: 0, lastCheck: 0, nonce: "", timer: 0 };
@@ -152,7 +152,7 @@
       return { tone: "error", label: "連線異常" };
     }
     if (state.connected) {
-      if (state.canSync === false || state.canReadBusy === false || !state.calendar) return { tone: "warning", label: "部分授權" };
+      if (state.complete === false || state.canSync === false || state.canReadBusy === false || !state.calendar) return { tone: "warning", label: "部分授權" };
       return { tone: "connected", label: "已連線" };
     }
     if (googleConnectionError) return { tone: "error", label: "連線失敗" };
@@ -207,8 +207,7 @@
   function renderGuideState(status, imported, ready) {
     document.getElementById("guideGoogleState").textContent = status.label;
     const connect = document.getElementById("guideConnectGoogle");
-    connect.disabled = working || authorizingSearch || status.tone === "connected";
-    connect.textContent = status.tone === "connected" ? "已授權" : "連結 Google 帳戶";
+    connect.disabled = working || status.tone === "connected";
     const failure = lastImportFailure || (importReceipts[0]?.error ? importReceipts[0] : null);
     document.getElementById("guideImportState").textContent = failure
       ? "最近匯入未完成：" + failure.error + (imported ? "。原有 " + snapshot.courses.length + " 筆課程仍保留。" : "")
@@ -530,7 +529,7 @@
       : auth.problem === "network" ? "Google 請求未成功，請確認網路後重試。"
       : connected ? "請檢查下方個別權限，必要時重新授權。"
       : remembered ? "已記住帳戶。請按「連結 Google 帳戶」重新授權後使用。" : "連結 Google 帳戶即可查詢已分享的忙碌時段。");
-    document.getElementById("settingsConnectGoogleBtn").textContent = remembered ? "重新授權／切換帳戶" : "連結 Google 帳戶";
+    document.getElementById("settingsSwitchGoogleBtn").hidden = !remembered;
 
     elements.oneCampusStatus.textContent = imported
       ? (snapshot.courses.length + " 筆課程 · " + coverageLabel)
@@ -679,18 +678,18 @@
     if (workKind === "availability") elements.findSlotsBtn.textContent = "查詢中…";
     else elements.findSlotsBtn.textContent = "查詢共同空檔";
     elements.refreshBusyBtn.textContent = workKind === "busy" ? "讀取中…" : "更新 Google 忙碌";
-    document.getElementById("settingsConnectGoogleBtn").disabled = working || authorizingSearch;
-    elements.disconnectGoogleBtn.disabled = working || authorizingSearch;
+    elements.disconnectGoogleBtn.disabled = working;
     renderSearchPermissions();
   }
 
-  async function connectGoogle() {
-    if (working || authorizingSearch) return;
+  async function connectGoogle(options = {}) {
+    if (working) return;
     googleConnectionError = "";
     setWorking(true, "connect");
     try {
       const previousProfile = window.SyncHubGoogle.getProfile();
-      const profile = await window.SyncHubGoogle.connect();
+      const profile = await window.SyncHubGoogle.connect(options);
+      allowBasicGoogle = false;
       if (previousProfile && previousProfile.email &&
           previousProfile.email.toLowerCase() !== String(profile.email || "").toLowerCase()) {
         googleBusyByDate = {};
@@ -702,22 +701,26 @@
       delete searchIssues.contacts;
       delete searchIssues.calendar;
       scheduleContactSearch(true);
-      let busyCount = null;
+      const state = window.SyncHubGoogle.searchAuthorizationState();
       let busyError = null;
-      try {
-        busyCount = await fetchGoogleBusyData();
-      } catch (error) {
-        busyError = error;
+      if (state.canReadBusy) {
+        try { await fetchGoogleBusyData(); }
+        catch (error) { busyError = error; }
       }
       renderConnectionState();
       if (busyError) showToast("Google 忙碌時段讀取失敗：" + (busyError.message || "請重新查詢。"), true);
-      else showToast("已連結 Google 帳戶，並讀取 " + busyCount + " 段忙碌時段。");
+      else showToast(state.complete ? "Google 所需功能已全部授權。" : "已連結 Google，已取得的功能可使用。可在連線設定補充權限。");
     } catch (error) {
-      const message = error.code === "popup_closed" ? "Google 授權視窗已關閉，請重新連結。" :
+      const restricted = /admin_policy|org_internal|administrator/i.test(String(error.code || "") + " " + error.message);
+      const message = restricted ? "學校管理員限制了 Google 授權。可使用已取得的功能，或嘗試基本日曆授權。" :
+        error.code === "popup_closed" ? "Google 授權視窗已關閉，請重新連結。" :
         error.code === "popup_failed_to_open" ? "無法開啟授權視窗，請允許瀏覽器彈出式視窗後重試。" :
         error.code === "access_denied" ? "Google 授權未獲同意。可重新連結並選擇需要的權限。" :
         error.message || "Google 連線失敗，請檢查網路後重試。";
-      if (!window.SyncHubGoogle.searchAuthorizationState().connected) googleConnectionError = message;
+      googleConnectionError = message;
+      if (!window.SyncHubGoogle.searchAuthorizationState().connected) {
+        allowBasicGoogle = !options.basicOnly && (restricted || error.code === "access_denied");
+      }
       showToast(message, true);
     } finally {
       setWorking(false);
@@ -812,10 +815,10 @@
   }
 
   async function refreshGoogleBusy() {
-    if (working || authorizingSearch) return;
+    if (working) return;
     const profile = window.SyncHubGoogle.getProfile();
-    if (!profile || !profile.email || !window.SyncHubGoogle.searchAuthorizationState().connected) {
-      showToast("請先連結或重新授權 Google 帳戶。", true);
+    if (!profile || !profile.email || !window.SyncHubGoogle.searchAuthorizationState().canReadBusy) {
+      showToast("請在連線設定取得 Google 忙碌時段讀取權限。", true);
       renderConnectionState();
       return;
     }
@@ -982,6 +985,7 @@
         (contact.name === contact.email ? "" : '<small class="selected-email">' + escapeHTML(contact.email) + '</small>') + '</span>' +
         '<button type="button" data-remove-contact="' + index + '" aria-label="移除 ' + escapeHTML(contact.name + " " + contact.email) + '">×</button></span>';
     }).join("");
+    renderEventAuthorization(window.SyncHubGoogle.searchAuthorizationState());
   }
 
   function normalizedSearchText(value) {
@@ -1020,42 +1024,43 @@
 
   function renderSearchPermissions() {
     const state = window.SyncHubGoogle.searchAuthorizationState();
-    elements.searchConnectGoogleBtn.hidden = state.connected && state.calendar && !searchIssues.calendar;
-    elements.searchConnectGoogleBtn.textContent = window.SyncHubGoogle.getProfile() ? "重新連結 Google" : "連結 Google";
-    elements.searchConnectGoogleBtn.disabled = authorizingSearch || working;
+    const remembered = Boolean(window.SyncHubGoogle.getProfile()?.email);
+    const needsAuthorization = !state.connected || !state.complete;
+    elements.searchConnectGoogleBtn.hidden = !needsAuthorization;
+    elements.searchConnectGoogleBtn.textContent = remembered ? "前往 Google 授權設定" : "前往 Google 連線設定";
+    elements.searchConnectGoogleBtn.disabled = working;
     const directoryReady = state.directory && !searchIssues.directory?.blocked;
     const contactsReady = state.contacts && !searchIssues.contacts?.blocked;
-    elements.directoryAuthBtn.disabled = !state.connected || working || authorizingSearch || directoryReady;
-    elements.contactsAuthBtn.disabled = !state.connected || working || authorizingSearch || contactsReady;
-    elements.directoryAuthBtn.textContent = directoryReady ? "學校目錄已授權" : (searchIssues.directory ? "重新授權學校目錄" : "授權學校目錄");
-    elements.contactsAuthBtn.textContent = contactsReady ? "個人聯絡人已授權" : (searchIssues.contacts ? "重新授權個人聯絡人" : "授權個人聯絡人");
     const notices = Object.values(searchIssues).map(issue => issue.message);
+    if (googleConnectionError && state.connected && !state.complete) notices.unshift(googleConnectionError);
     const permissions = [
+      "讀取個人日曆：" + (state.canReadCalendar ? "已授權" : "待授權"),
       "忙碌時間：" + (state.canReadBusy ? "已授權" : "待授權"),
       "課表同步：" + (state.canSync ? "已授權" : "待授權"),
       "已加入的日曆：" + (state.calendar ? "已授權" : "待授權"),
-      "學校目錄：" + (directoryReady ? "已授權" : "待授權"),
-      "個人聯絡人：" + (contactsReady ? "已授權" : "待授權")
+      "學校目錄：" + (state.directory ? (directoryReady ? "已授權" : "已授權，存取受限") : "待授權"),
+      "個人聯絡人：" + (state.contacts ? (contactsReady ? "已授權" : "已授權，存取受限") : "待授權"),
+      "建立活動及邀請：" + (state.canCreateEvent ? "已授權" : "待授權")
     ];
     document.getElementById("googlePermissionDetail").textContent = permissions.join(" · ") + (notices.length ? "。" + notices.join(" ") : "");
-    for (const [source, ready] of [["Directory", directoryReady], ["Contacts", contactsReady]]) {
-      const base = source === "Directory" ? elements.directoryAuthBtn : elements.contactsAuthBtn;
-      const guide = document.getElementById("guide" + source + "Auth");
-      const settings = document.getElementById("settings" + source + "AuthBtn");
-      for (const button of [guide, settings]) {
-        button.disabled = base.disabled;
-        button.textContent = base.textContent;
-      }
-      const issue = searchIssues[source.toLowerCase()];
-      document.getElementById("guide" + source + "State").textContent = ready ? "已授權" : issue?.message || "尚未授權";
+    document.getElementById("guidePermissionDetail").innerHTML = permissions.map(item => "<li>" + escapeHTML(item) + "</li>").join("");
+    const actionLabel = !remembered ? "連結 Google 帳戶" : state.connected ? "補充缺少的授權" : "重新連結 Google 帳戶";
+    for (const id of ["guideConnectGoogle", "settingsConnectGoogleBtn"]) {
+      const button = document.getElementById(id);
+      button.textContent = needsAuthorization ? actionLabel : "已完整授權";
+      button.disabled = working || !needsAuthorization;
     }
-    document.getElementById("guideConnectGoogle").disabled = working || authorizingSearch ||
-      googleStatus(window.SyncHubGoogle.getProfile(), state).tone === "connected";
-    document.getElementById("settingsConnectGoogleBtn").disabled = working || authorizingSearch;
-    elements.disconnectGoogleBtn.disabled = working || authorizingSearch;
+    for (const id of ["guideBasicGoogleBtn", "settingsBasicGoogleBtn"]) {
+      const button = document.getElementById(id);
+      button.hidden = !allowBasicGoogle || state.connected;
+      button.disabled = working;
+    }
+    document.getElementById("settingsSwitchGoogleBtn").disabled = working;
+    elements.disconnectGoogleBtn.disabled = working;
+    renderEventAuthorization(state);
     elements.searchPermissionStatus.textContent = notices.join(" ") || (!state.connected
-      ? "請先連結學校 Google 帳號，接著授權學校目錄。"
-      : directoryReady ? "學校目錄唯讀授權已取得。可直接輸入姓名搜尋。" : "按「授權學校目錄」開啟組織姓名搜尋。");
+      ? "前往連線設定，連結學校 Google 帳號並選擇授權項目。"
+      : directoryReady ? "學校目錄可直接輸入姓名搜尋。" : "學校目錄目前無法搜尋，可使用其他已授權來源或完整信箱。");
     if (state.connected && !state.calendar && !searchIssues.calendar) {
       elements.searchPermissionStatus.textContent += " 已加入的日曆缺少讀取權限，可重新連結 Google。";
     }
@@ -1172,36 +1177,14 @@
     setContactSearchStatus(message, failed);
   }
 
-  async function requestSearchAuthorization(source) {
-    if (authorizingSearch || working) return;
-    const owner = window.SyncHubGoogle.searchAuthorizationState().email;
-    authorizingSearch = true;
-    cancelContactSearch();
-    delete searchIssues[source];
-    renderSearchPermissions();
-    setContactSearchStatus("等待 Google 授權…");
-    try {
-      await window.SyncHubGoogle.authorizePeopleSearch(source);
-      setContactSearchStatus("授權完成，可以搜尋。");
-    } catch (error) {
-      if (window.SyncHubGoogle.searchAuthorizationState().email === owner) {
-        searchIssues[source] = { message: error.message || "Google 授權未完成。", blocked: true };
-      }
-    } finally {
-      authorizingSearch = false;
-      renderSearchPermissions();
-      if (window.SyncHubGoogle.searchAuthorizationState().email !== owner) return;
-      if (searchIssues[source]) {
-        setContactSearchStatus(searchIssues[source].message, true);
-        if (elements.contactSearchInput.value.trim()) scheduleContactSearch(true);
-      } else {
-        scheduleContactSearch(true);
-      }
-    }
-  }
-
   function resetAvailabilityResults() {
     availabilityRevision += 1;
+    availableSlots = [];
+    if (eventDraft && !working) {
+      const dialog = document.getElementById("eventDialog");
+      if (dialog.open) dialog.close();
+      eventDraft = null;
+    }
     elements.availabilityFeedback.textContent = "";
     elements.slotCount.textContent = "0 個時段";
     elements.slotResults.classList.add("empty-results");
@@ -1271,6 +1254,7 @@
     }).filter(function (day) { return day.slots.length > 0; });
 
     const totalSlots = available.reduce(function (sum, day) { return sum + day.slots.length; }, 0);
+    availableSlots = [];
     elements.slotCount.textContent = totalSlots + " 個時段";
     elements.slotResults.classList.toggle("empty-results", !available.length);
     if (!available.length) {
@@ -1284,17 +1268,108 @@
       return '<section class="slot-day"><div class="slot-day-heading"><span>' +
         escapeHTML(dateLabel(day.date, false)) + '</span><small>' + day.slots.length + ' 個時段</small></div>' +
         '<div class="slot-chip-list">' + day.slots.map(function (slot) {
-          return '<span class="slot-chip">' + slot.start + ' – ' + slot.end + ' · ' + formatSlotDuration(slot.seconds) + '</span>';
+          const index = availableSlots.push({ ...slot, date: day.date, duration }) - 1;
+          return '<button type="button" class="slot-chip" data-event-slot="' + index + '" title="使用此空檔建立 Google 活動">' +
+            slot.start + ' – ' + slot.end + ' · ' + formatSlotDuration(slot.seconds) + ' <span aria-hidden="true">＋</span></button>';
         }).join("") + '</div></section>';
     }).join("");
     return totalSlots;
   }
 
+  function renderEventAuthorization(state) {
+    const available = Boolean(eventDraft && state.canCreateEvent && state.email === eventDraft.ownerEmail &&
+      eventDraft.revision === availabilityRevision);
+    document.getElementById("createEventBtn").disabled = working || !available;
+    document.getElementById("eventGoogleSettingsBtn").hidden = !eventDraft || Boolean(state.canCreateEvent);
+    document.getElementById("eventGoogleSettingsBtn").disabled = working;
+    const manual = document.getElementById("manualEventBtn");
+    manual.hidden = !state.canCreateEvent || Boolean(state.canReadBusy);
+    manual.disabled = working || !selectedContacts.length;
+    document.getElementById("cancelEventBtn").disabled = workKind === "event";
+    for (const id of ["eventName", "eventStart", "eventEnd"]) document.getElementById(id).disabled = workKind === "event";
+    document.getElementById("eventDate").disabled = workKind === "event" || !eventDraft || Boolean(eventDraft.slot);
+  }
+
+  function slotDateTime(date, clock) {
+    return date + "T" + clock + (clock.length === 5 ? ":00" : "") + "+08:00";
+  }
+
+  function openEventSlot(index) {
+    const slot = availableSlots[index];
+    if (slot) openEventEditor(slot);
+  }
+
+  function openEventEditor(slot = null) {
+    const state = window.SyncHubGoogle.searchAuthorizationState();
+    if (working || !selectedContacts.length || !state.email || (!slot && !state.canCreateEvent)) return;
+    const attendees = selectedContacts.filter(contact => contact.email !== state.email);
+    if (!attendees.length) return;
+    const id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+    eventDraft = { id, slot, attendees, ownerEmail: state.email, revision: availabilityRevision };
+    document.getElementById("eventSlotLabel").textContent = slot
+      ? dateLabel(slot.date, true) + " · 可用 " + slot.start + "–" + slot.end + "（台灣時間）"
+      : "自行指定日期及時間。尚未查驗同學的共同空檔，請先與受邀者確認時間。";
+    document.getElementById("eventName").value = "";
+    const date = document.getElementById("eventDate");
+    document.getElementById("eventDateField").hidden = Boolean(slot);
+    date.min = taipeiDateString(new Date());
+    date.value = slot ? slot.date : addDays(date.min, 1);
+    const first = document.getElementById("eventStart");
+    const last = document.getElementById("eventEnd");
+    first.min = last.min = slot?.start || "";
+    first.max = last.max = slot?.end || "";
+    first.value = slot?.start || "09:00";
+    if (slot) {
+      const startSeconds = (Date.parse(slotDateTime(slot.date, slot.start)) - taipeiTime(slot.date, "00:00")) / 1000;
+      last.value = slot.duration ? formatSlotTime(Math.min(startSeconds + slot.duration * 60, startSeconds + slot.seconds)) : slot.end;
+    } else last.value = "10:00";
+    document.getElementById("eventAttendees").textContent = attendees.map(person => person.name + (person.name === person.email ? "" : "（" + person.email + "）")).join("、");
+    document.getElementById("eventFeedback").textContent = state.canCreateEvent ? "" : "目前缺少活動建立授權，請前往連線設定補充。";
+    renderEventAuthorization(state);
+    document.getElementById("eventDialog").showModal();
+  }
+
+  async function submitEvent(event) {
+    event.preventDefault();
+    const draft = eventDraft;
+    const state = window.SyncHubGoogle.searchAuthorizationState();
+    if (working || !draft || draft.revision !== availabilityRevision || !state.canCreateEvent || state.email !== draft.ownerEmail) return;
+    const feedback = document.getElementById("eventFeedback");
+    const title = document.getElementById("eventName").value.trim();
+    const date = draft.slot?.date || document.getElementById("eventDate").value;
+    const start = slotDateTime(date, document.getElementById("eventStart").value);
+    const end = slotDateTime(date, document.getElementById("eventEnd").value);
+    const startMs = Date.parse(start), endMs = Date.parse(end);
+    if (!title || !Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs ||
+        !window.OneCampusData.validDate(date) || startMs <= Date.now() ||
+        (draft.slot && (startMs < Date.parse(slotDateTime(date, draft.slot.start)) ||
+          endMs > Date.parse(slotDateTime(date, draft.slot.end))))) {
+      feedback.textContent = draft.slot ? "請輸入活動名稱及仍在共同空檔內的有效開始、結束時間。" : "請輸入活動名稱及有效的未來日期、開始和結束時間。";
+      return;
+    }
+    setWorking(true, "event");
+    feedback.textContent = "正在建立活動並通知成員…";
+    try {
+      await window.SyncHubGoogle.createEvent({
+        id: draft.id, ownerEmail: draft.ownerEmail, title, start, end,
+        attendees: draft.attendees.map(person => person.email)
+      });
+      document.getElementById("eventDialog").close();
+      resetAvailabilityResults();
+      elements.availabilityFeedback.textContent = "已建立 Google 活動並要求寄送邀請。" + (draft.slot ? "請重新查詢最新共同空檔。" : "");
+      showToast("已建立 Google 日曆活動。");
+    } catch (error) {
+      feedback.textContent = error.message || "建立活動失敗，請確認 Google 日曆後重試。";
+    } finally {
+      setWorking(false);
+    }
+  }
+
   async function findAvailableSlots() {
-    if (working || authorizingSearch) return;
+    if (working) return;
     const profile = window.SyncHubGoogle.getProfile();
-    if (!profile || !profile.email || !window.SyncHubGoogle.searchAuthorizationState().connected) {
-      elements.availabilityFeedback.textContent = "請先連結 Google 帳戶，或重新授權已記住的帳戶。";
+    if (!profile || !profile.email || !window.SyncHubGoogle.searchAuthorizationState().canReadBusy) {
+      elements.availabilityFeedback.textContent = "請在連線設定取得 Google 忙碌時段讀取權限。";
       renderSearchPermissions();
       return;
     }
@@ -1474,7 +1549,7 @@
   }
 
   function confirmRestore() {
-    if (!pendingRestore || working || authorizingSearch) return;
+    if (!pendingRestore || working) return;
     try { validateBackup(pendingRestore); }
     catch (error) { showToast(error.message, true); return; }
     const before = buildBackup();
@@ -1761,11 +1836,16 @@
     for (const button of document.querySelectorAll("[data-open-view]")) {
       button.addEventListener("click", function (event) { event.preventDefault(); setActiveView(button.dataset.openView); });
     }
-    document.getElementById("settingsConnectGoogleBtn").addEventListener("click", connectGoogle);
+    document.getElementById("settingsConnectGoogleBtn").addEventListener("click", () => connectGoogle());
+    document.getElementById("settingsSwitchGoogleBtn").addEventListener("click", () => connectGoogle({ switchAccount: true }));
+    for (const id of ["settingsBasicGoogleBtn", "guideBasicGoogleBtn"]) {
+      document.getElementById(id).addEventListener("click", () => connectGoogle({ basicOnly: true }));
+    }
     document.getElementById("disconnectGoogleBtn").addEventListener("click", function () {
-      if (working || authorizingSearch) return;
+      if (working) return;
       window.SyncHubGoogle.disconnect();
       googleConnectionError = "";
+      allowBasicGoogle = false;
       googleBusyByDate = {};
       googleBusyFetchedAt = "";
       clearContactContext();
@@ -1777,9 +1857,7 @@
     elements.syncCalendarBtn.addEventListener("click", syncCalendar);
     document.getElementById("openOneCampusBtn").addEventListener("click", openOneCampus);
     document.getElementById("settingsOpenCampusBtn").addEventListener("click", openOneCampus);
-    document.querySelectorAll("[data-connect-google]").forEach(function (button) {
-      button.addEventListener("click", connectGoogle);
-    });
+    elements.searchConnectGoogleBtn.addEventListener("click", () => openConnectionSection("googleSettingsTitle"));
     const helpDialog = document.getElementById("extensionHelpDialog");
     function showExtensionHelp() { if (!helpDialog.open) helpDialog.showModal(); }
     document.getElementById("settingsExtensionHelpBtn").addEventListener("click", showExtensionHelp);
@@ -1808,7 +1886,7 @@
     });
     document.getElementById("firstVisitAvailability").addEventListener("click", () => closeGuide(true, "availability"));
     document.getElementById("firstVisitConnections").addEventListener("click", () => closeGuide(true, "connections"));
-    document.getElementById("guideConnectGoogle").addEventListener("click", connectGoogle);
+    document.getElementById("guideConnectGoogle").addEventListener("click", () => connectGoogle());
     document.getElementById("guideSyncCalendar").addEventListener("click", syncCalendar);
     document.getElementById("guideCopyExtensions").addEventListener("click", event => copyExtensionManager(event.currentTarget));
     document.getElementById("googleStatusLink").addEventListener("click", () => openConnectionSection("googleSettingsTitle"));
@@ -1824,12 +1902,6 @@
       noticeDismissed = true;
       elements.sourceNotice.hidden = true;
     });
-    elements.directoryAuthBtn.addEventListener("click", () => requestSearchAuthorization("directory"));
-    elements.contactsAuthBtn.addEventListener("click", () => requestSearchAuthorization("contacts"));
-    for (const prefix of ["guide", "settings"]) {
-      document.getElementById(prefix + "DirectoryAuth" + (prefix === "settings" ? "Btn" : "")).addEventListener("click", () => requestSearchAuthorization("directory"));
-      document.getElementById(prefix + "ContactsAuth" + (prefix === "settings" ? "Btn" : "")).addEventListener("click", () => requestSearchAuthorization("contacts"));
-    }
     document.getElementById("profilePhoto").addEventListener("error", event => { event.currentTarget.hidden = true; });
     elements.contactSearchForm.addEventListener("submit", function (event) {
       event.preventDefault();
@@ -1871,6 +1943,20 @@
     elements.customDuration.addEventListener("input", resetAvailabilityResults);
     document.getElementById("meetingRange").addEventListener("change", resetAvailabilityResults);
     elements.findSlotsBtn.addEventListener("click", findAvailableSlots);
+    document.getElementById("manualEventBtn").addEventListener("click", () => openEventEditor());
+    elements.slotResults.addEventListener("click", event => {
+      const button = event.target.closest("[data-event-slot]");
+      if (button) openEventSlot(Number(button.dataset.eventSlot));
+    });
+    document.getElementById("eventForm").addEventListener("submit", submitEvent);
+    const eventDialog = document.getElementById("eventDialog");
+    eventDialog.addEventListener("cancel", event => { if (workKind === "event") event.preventDefault(); });
+    eventDialog.addEventListener("close", () => { eventDraft = null; });
+    document.getElementById("cancelEventBtn").addEventListener("click", () => eventDialog.close());
+    document.getElementById("eventGoogleSettingsBtn").addEventListener("click", () => {
+      eventDialog.close();
+      openConnectionSection("googleSettingsTitle");
+    });
     elements.exportBackupBtn.addEventListener("click", exportBackup);
     elements.chooseRestoreBtn.addEventListener("click", function () { elements.restoreBackupInput.click(); });
     elements.restoreBackupInput.addEventListener("change", function () {
